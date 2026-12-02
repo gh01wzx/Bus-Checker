@@ -276,7 +276,13 @@ def sync_remote(settings: Settings, *, full: bool = False) -> dict[str, Any]:
         record_publication(settings, publication_id, "remote", started, "failed", report, error)
         raise
     try:
-        target.execute(f"CREATE SCHEMA IF NOT EXISTS {quote_identifier(MARTS_SCHEMA)}")
+        # CREATE SCHEMA IF NOT EXISTS needs CREATE on the database even when the schema exists;
+        # the publisher role (deploy/supabase/setup.sql) owns marts but cannot create schemas.
+        if not target.scalar(
+            "SELECT count(*) FROM information_schema.schemata WHERE schema_name = :schema",
+            {"schema": MARTS_SCHEMA},
+        ):
+            target.execute(f"CREATE SCHEMA {quote_identifier(MARTS_SCHEMA)}")
         state = _load_state(target)
         floor = date.fromisoformat(state[FLOOR_KEY]) if state.get(FLOOR_KEY) else None
         for table in MARTS:
