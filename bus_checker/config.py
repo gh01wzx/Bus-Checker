@@ -138,6 +138,7 @@ class Settings:
     publish_daily_days: int
     publish_hourly_days: int
     publish_detail_days: int
+    publish_max_mb: int
     dbt_project_dir: Path
     dbt_target_dir: Path
     lock_timeout: float
@@ -167,15 +168,17 @@ class Settings:
             archive_dir=None
             if archive.lower() in {"off", "none", "disabled"}
             else _path(env, "BUS_ARCHIVE_DIR", "data/archive"),
-            archive_retention_days=_int(env, "BUS_ARCHIVE_RETENTION_DAYS", 14),
+            archive_retention_days=_int(env, "BUS_ARCHIVE_RETENTION_DAYS", 0),
             raw_retention_days=_int(env, "BUS_RAW_RETENTION_DAYS", 0),
             ops_retention_days=_int(env, "BUS_OPS_RETENTION_DAYS", 90, minimum=7),
             gtfs_refresh_hours=_int(env, "BUS_GTFS_REFRESH_HOURS", 24, minimum=1),
             publish_url=_optional(env, "BUS_PUBLISH_URL"),
             publish_lookback_days=_int(env, "BUS_PUBLISH_LOOKBACK_DAYS", 2, minimum=1),
-            publish_daily_days=_int(env, "BUS_PUBLISH_DAILY_DAYS", 400, minimum=1),
-            publish_hourly_days=_int(env, "BUS_PUBLISH_HOURLY_DAYS", 62, minimum=1),
-            publish_detail_days=_int(env, "BUS_PUBLISH_DETAIL_DAYS", 31, minimum=1),
+            # 0 = no fixed window: the size cap alone decides how much history stays online.
+            publish_daily_days=_int(env, "BUS_PUBLISH_DAILY_DAYS", 0),
+            publish_hourly_days=_int(env, "BUS_PUBLISH_HOURLY_DAYS", 0),
+            publish_detail_days=_int(env, "BUS_PUBLISH_DETAIL_DAYS", 0),
+            publish_max_mb=_int(env, "BUS_PUBLISH_MAX_MB", 368),
             dbt_project_dir=_path(env, "BUS_DBT_PROJECT_DIR", "bus_dbt"),
             dbt_target_dir=_path(env, "BUS_DBT_TARGET_DIR", "bus_dbt/target"),
             lock_timeout=_float(env, "BUS_LOCK_TIMEOUT", 60.0),

@@ -139,9 +139,10 @@ schema only and aggregates in the database.
    `BUS_PUBLISH_URL=postgresql://bus_publisher.<ref>:<pw>@aws-0-<region>.pooler.supabase.com:5432/postgres?sslmode=require`
    This enables the `bus_publish_remote` DAG, every 15 minutes (`BUS_PUBLISH_SCHEDULE`).
    Each publication is one transaction. Recent days are always replaced; older days only when
-   their row count changes; unchanged small tables are skipped. Retention windows keep the free
-   500 MB tier in check: daily marts 400 days, hourly 62, stop detail 31
-   (`BUS_PUBLISH_*_DAYS`).
+   their row count changes; unchanged small tables are skipped. A size cap keeps the free
+   500 MB tier in check: when the published marts exceed `BUS_PUBLISH_MAX_MB` (default 368),
+   the oldest service dates are deleted first, across all date-partitioned marts, and are not
+   published again. Local history is never trimmed by this.
 3. On [Streamlit Community Cloud](https://share.streamlit.io), deploy this repository with
    `streamlit_app.py` as the entry point and the secrets from
    `deploy/streamlit-cloud/secrets.toml.example`. The cloud app installs only `requirements.txt`.
@@ -174,7 +175,7 @@ All settings are environment variables (a root `.env` is read for native runs); 
 | `BUS_BACKEND` | `duckdb` (native), `postgres` (Docker) | Warehouse |
 | `BUS_DUCKDB_PATH` / `BUS_SNAPSHOT_PATH` | `data/warehouse/bus.duckdb` / `data/published/bus_dashboard.duckdb` | DuckDB files |
 | `BUS_POSTGRES_URL` or `PG*` | — | PostgreSQL connection |
-| `BUS_ARCHIVE_DIR` / `BUS_ARCHIVE_RETENTION_DAYS` | `data/archive` / 14 | Raw payload archive (`off` disables) |
+| `BUS_ARCHIVE_DIR` / `BUS_ARCHIVE_RETENTION_DAYS` | `data/archive` / 0 (keep) | Raw payload archive (`off` disables) |
 | `BUS_RAW_RETENTION_DAYS` | 0 (keep) | Raw warehouse rows |
 | `BUS_GTFS_REFRESH_HOURS` | 24 | GTFS refresh interval (unchanged feeds are skipped) |
 | `BUS_PUBLISH_URL` | — | Remote publication target |

@@ -3,8 +3,9 @@
 The publication runs in a single remote transaction, so the online dashboard always sees
 one complete publication. Date-partitioned marts are synchronised incrementally: the last
 ``BUS_PUBLISH_LOOKBACK_DAYS`` are always replaced, older dates only when their row count
-differs, and dates beyond each table's retention window are deleted to respect the free
-tier's storage limit. Small tables are replaced in full.
+differs. When the published marts exceed ``BUS_PUBLISH_MAX_MB`` the oldest service dates
+are deleted first, so the free tier's storage limit is never reached. Small tables are
+replaced in full, and skipped when unchanged.
 """
 
 from __future__ import annotations
@@ -131,6 +132,10 @@ def _sync_small(
     return {"rows": copied, "replaced": True}
 
 
+def _as_date(value: Any) -> date:
+    return value.date() if isinstance(value, datetime) else value
+
+
 def _sync_partitioned(
     settings: Settings,
     source: Warehouse,
@@ -138,16 +143,21 @@ def _sync_partitioned(
     table: MartTable,
     names: list[str],
     fresh: bool,
+    floor: date | None,
 ) -> dict[str, Any]:
+    """Synchronise one date-partitioned mart. Dates before ``floor`` (trimmed by the size
+    cap) or outside the optional day window are never published again."""
     assert table.date_column
     column = quote_identifier(table.date_column)
     latest = source.scalar(f"SELECT max({column}) FROM {_ref(table.name)}")
     if latest is None:
         removed = target.execute(f"DELETE FROM {_ref(table.name)}")
         return {"rows": 0, "dates": 0, "removed": removed}
-    if isinstance(latest, datetime):
-        latest = latest.date()
-    start: date = latest - timedelta(days=_window_days(settings, table) - 1)
+    latest = _as_date(latest)
+    bounds = [floor] if floor else []
+    if _window_days(settings, table) > 0:
+        bounds.append(latest - timedelta(days=_window_days(settings, table) - 1))
+    start: date = max(bounds) if bounds else date.min
     lookback: date = latest - timedelta(days=settings.publish_lookback_days - 1)
 
     local = dict(
@@ -157,8 +167,8 @@ def _sync_partitioned(
         )
     )
     remote = {} if fresh else dict(target.fetchall(f"SELECT {column}, count(*) FROM {_ref(table.name)} GROUP BY 1"))
-    local = {(k.date() if isinstance(k, datetime) else k): v for k, v in local.items()}
-    remote = {(k.date() if isinstance(k, datetime) else k): v for k, v in remote.items()}
+    local = {_as_date(k): v for k, v in local.items()}
+    remote = {_as_date(k): v for k, v in remote.items()}
 
     removed = target.execute(f"DELETE FROM {_ref(table.name)} WHERE {column} < :start", {"start": start})
     stale = [d for d in remote if d >= start and d not in local]
@@ -169,6 +179,83 @@ def _sync_partitioned(
     for day in changed:
         rows += _copy(source, target, table, names, f"WHERE {column} = :day", {"day": day})
     return {"rows": rows, "dates": len(changed), "removed": removed, "window_start": start.isoformat()}
+
+
+# Per-row overhead on top of pg_column_size(row): heap tuple header and line pointer (~28 B)
+# plus one service_date index entry (~20 B).
+ROW_OVERHEAD_BYTES = 48
+FLOOR_KEY = "__floor__"
+
+
+def _enforce_size_cap(settings: Settings, target: Warehouse, state: dict[str, str]) -> dict[str, Any]:
+    """Keep the published marts under BUS_PUBLISH_MAX_MB by deleting the oldest service dates.
+
+    Size is estimated from live rows (pg_column_size plus per-row overhead), because deleted
+    rows keep occupying disk until VACUUM makes their space reusable. The newest date is never
+    deleted. The cut-off is stored as a floor so trimmed dates are not re-published.
+    """
+    cap = settings.publish_max_mb * 1024 * 1024
+    if cap <= 0 or target.kind != "postgres":
+        return {"enabled": False}
+    fixed = 0
+    per_date: dict[date, int] = {}
+    for table in MARTS:
+        ref = _ref(table.name)
+        size = f"sum(pg_column_size(t.*)) + count(*) * {ROW_OVERHEAD_BYTES}"
+        if table.date_column is None:
+            fixed += int(target.scalar(f"SELECT coalesce({size}, 0) FROM {ref} AS t") or 0)
+            continue
+        column = quote_identifier(table.date_column)
+        for day, used in target.fetchall(f"SELECT {column}, {size} FROM {ref} AS t GROUP BY 1"):
+            per_date[_as_date(day)] = per_date.get(_as_date(day), 0) + int(used or 0)
+    for extra in (PUBLICATION_LOG, PUBLICATION_STATE):
+        if not target.table_exists(MARTS_SCHEMA, extra):
+            continue
+        fixed += int(target.scalar(f"SELECT coalesce(sum(pg_column_size(t.*)), 0) FROM {_ref(extra)} AS t") or 0)
+
+    total = fixed + sum(per_date.values())
+    report: dict[str, Any] = {
+        "enabled": True,
+        "cap_mb": settings.publish_max_mb,
+        "estimated_mb": round(total / 2**20, 1),
+    }
+    if total <= cap:
+        return report
+    floor: date | None = None
+    for day in sorted(per_date)[:-1]:  # never drop the newest date
+        if total <= cap:
+            break
+        total -= per_date[day]
+        floor = day + timedelta(days=1)
+    if floor is None:
+        logger.warning("Published marts exceed the size cap but only one date remains")
+        return report
+    removed = 0
+    for table in MARTS:
+        if table.date_column:
+            removed += target.execute(
+                f"DELETE FROM {_ref(table.name)} WHERE {quote_identifier(table.date_column)} < :floor",
+                {"floor": floor},
+            )
+    previous = state.get(FLOOR_KEY)
+    state[FLOOR_KEY] = max(floor, date.fromisoformat(previous)).isoformat() if previous else floor.isoformat()
+    logger.info("Size cap: removed %s rows before %s; ~%.1f MB remain", removed, floor, total / 2**20)
+    report.update(floor=state[FLOOR_KEY], rows_removed=removed, estimated_mb_after=round(total / 2**20, 1))
+    return report
+
+
+def _vacuum(url: str) -> None:
+    """Make space freed by deletes reusable (VACUUM cannot run inside a transaction)."""
+    from bus_checker.config import normalise_postgres_url
+    from bus_checker.warehouse import PostgresWarehouse
+
+    warehouse = PostgresWarehouse(normalise_postgres_url(url), autocommit=True)
+    try:
+        for table in MARTS:
+            if table.date_column:
+                warehouse.execute(f"VACUUM (ANALYZE) {_ref(table.name)}")
+    finally:
+        warehouse.close()
 
 
 def sync_remote(settings: Settings, *, full: bool = False) -> dict[str, Any]:
@@ -191,6 +278,7 @@ def sync_remote(settings: Settings, *, full: bool = False) -> dict[str, Any]:
     try:
         target.execute(f"CREATE SCHEMA IF NOT EXISTS {quote_identifier(MARTS_SCHEMA)}")
         state = _load_state(target)
+        floor = date.fromisoformat(state[FLOOR_KEY]) if state.get(FLOOR_KEY) else None
         for table in MARTS:
             columns = _columns(source, table.name)
             if not columns:
@@ -202,9 +290,10 @@ def sync_remote(settings: Settings, *, full: bool = False) -> dict[str, Any]:
             if table.date_column is None:
                 report[table.name] = _sync_small(source, target, table, names, fresh, state)
             else:
-                report[table.name] = _sync_partitioned(settings, source, target, table, names, fresh)
+                report[table.name] = _sync_partitioned(settings, source, target, table, names, fresh, floor)
             report[table.name]["recreated"] = fresh
 
+        size_cap = _enforce_size_cap(settings, target, state)
         _save_state(target, state)
         data_through, latest_ingested = (
             source.fetchall(f"SELECT max(service_date), max(ingested_at) FROM {_ref('network_daily')} WHERE events > 0")
@@ -244,7 +333,13 @@ def sync_remote(settings: Settings, *, full: bool = False) -> dict[str, Any]:
     finally:
         target.close()
         source.close()
-    record_publication(settings, publication_id, "remote", started, "success", report)
     total = sum(item.get("rows", 0) for item in report.values())
+    freed = size_cap.get("rows_removed", 0) + sum(item.get("removed", 0) for item in report.values())
+    if freed and settings.publish_url.startswith(("postgres://", "postgresql")):
+        try:
+            _vacuum(settings.publish_url)
+        except Exception:  # the publication itself already committed
+            logger.exception("VACUUM after publication failed")
+    record_publication(settings, publication_id, "remote", started, "success", {**report, "size_cap": size_cap})
     logger.info("Remote publication %s committed: %s rows copied", publication_id, total)
-    return {"publication_id": publication_id, "rows_copied": total, "tables": report}
+    return {"publication_id": publication_id, "rows_copied": total, "size_cap": size_cap, "tables": report}

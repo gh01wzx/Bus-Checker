@@ -25,7 +25,7 @@ def test_settings_defaults_and_validation(tmp_path):
     with pytest.raises(ConfigError):
         Settings.from_env({"BUS_BACKEND": "sqlite"})
     with pytest.raises(ConfigError):
-        Settings.from_env({"BUS_PUBLISH_DAILY_DAYS": "0"})
+        Settings.from_env({"BUS_PUBLISH_DAILY_DAYS": "-1"})
     with pytest.raises(ConfigError):
         Settings.from_env({}).require_api_key()
 

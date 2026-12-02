@@ -26,6 +26,7 @@ x-airflow-env: &airflow-env
   BUS_BACKEND: ${BUS_BACKEND:-postgres}
   BUS_PUBLISH_URL: ${BUS_PUBLISH_URL:-}
   BUS_PUBLISH_SCHEDULE: ${BUS_PUBLISH_SCHEDULE:-*/15 * * * *}
+  BUS_PUBLISH_MAX_MB: ${BUS_PUBLISH_MAX_MB:-368}
 
 x-warehouse-writer: &warehouse-writer
   PGHOST: postgres
@@ -34,7 +35,7 @@ x-warehouse-writer: &warehouse-writer
   PGPASSWORD: ${LOCAL_BUS_WRITER_PASSWORD:-local-writer}
   PGSSLMODE: disable
   AT_SUB_KEY: ${AT_SUB_KEY:-}
-  BUS_ARCHIVE_RETENTION_DAYS: ${BUS_ARCHIVE_RETENTION_DAYS:-14}
+  BUS_ARCHIVE_RETENTION_DAYS: ${BUS_ARCHIVE_RETENTION_DAYS:-0}
   BUS_RAW_RETENTION_DAYS: ${BUS_RAW_RETENTION_DAYS:-0}
 
 services:
