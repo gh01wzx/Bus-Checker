@@ -399,7 +399,8 @@ def parse_trip_updates(payload: Any, received_at: datetime) -> ParsedFeed:
                 row["departure_ts"],
                 row["trip_schedule_relationship"],
             )
-            _keep(result, seen, key, {"update_id": key, **row}, "update_id")
+            version = stable_uuid("trip_update_stop_status", key, row["stop_schedule_relationship"])
+            _keep(result, seen, version, {"update_id": version, "legacy_update_id": key, **row}, "update_id")
     result.rows = list(seen.values())
     return result
 

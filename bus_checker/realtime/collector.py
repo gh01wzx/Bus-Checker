@@ -32,7 +32,7 @@ from bus_checker.schema import (
     Table,
     ensure_ready,
 )
-from bus_checker.warehouse import Warehouse, quote_identifier, session
+from bus_checker.warehouse import Column, Warehouse, quote_identifier, session
 
 logger = logging.getLogger(__name__)
 MAX_QUARANTINE_RECORD_CHARS = 20_000
@@ -81,14 +81,22 @@ def insert_new_rows(
     if not rows:
         return 0
     values = [_row_values(table, row, extra) for row in rows]
-    warehouse.stage("bus_stage_rows", table.columns, values)
+    stage_columns = table.columns
+    identity = f"t.{quote_identifier(key)} = s.{quote_identifier(key)}"
+    if table is TRIP_UPDATES:
+        stage_columns = (*stage_columns, Column("legacy_update_id", "uuid"))
+        values = [(*value, row["legacy_update_id"]) for value, row in zip(values, rows, strict=True)]
+        identity = (
+            "(t.update_id = s.update_id OR (t.update_id = s.legacy_update_id "
+            "AND t.stop_schedule_relationship IS NOT DISTINCT FROM s.stop_schedule_relationship))"
+        )
+    warehouse.stage("bus_stage_rows", stage_columns, values)
     dates = [row["service_date"] for row in rows]
     columns = ", ".join(quote_identifier(c) for c in table.column_names)
-    k = quote_identifier(key)
     inserted = warehouse.execute(
         f"INSERT INTO {table.ref} ({columns}) SELECT {columns} FROM bus_stage_rows AS s "
         f"WHERE NOT EXISTS (SELECT 1 FROM {table.ref} AS t "
-        f"WHERE t.service_date BETWEEN :low AND :high AND t.{k} = s.{k})",
+        f"WHERE t.service_date = s.service_date AND t.service_date BETWEEN :low AND :high AND {identity})",
         {"low": min(dates), "high": max(dates)},
     )
     warehouse.drop_stage("bus_stage_rows")
@@ -99,7 +107,13 @@ def upsert_alerts(warehouse: Warehouse, parsed: ParsedFeed, fetch_id: str, seen_
     """Record new alert versions and refresh ``last_seen_at`` on known ones."""
     if not parsed.rows:
         return 0
-    extra = {"first_seen_at": seen_at, "last_seen_at": seen_at, "last_fetch_id": fetch_id}
+    extra = {
+        "first_seen_at": seen_at,
+        "last_seen_at": seen_at,
+        "last_fetch_id": fetch_id,
+        "first_feed_ts": parsed.feed_ts,
+        "last_feed_ts": parsed.feed_ts,
+    }
     warehouse.stage(
         "bus_stage_alerts",
         SERVICE_ALERTS.columns,
@@ -117,12 +131,23 @@ def upsert_alerts(warehouse: Warehouse, parsed: ParsedFeed, fetch_id: str, seen_
         f"INSERT INTO {SERVICE_ALERT_ENTITIES.ref} ({entity_columns}) "
         f"SELECT {entity_columns} FROM bus_stage_alert_entities AS s WHERE NOT EXISTS ({known})"
     )
+    warehouse.execute(
+        f"UPDATE {SERVICE_ALERTS.ref} AS a SET last_feed_ts = f.feed_ts "
+        f"FROM {FETCH_RUNS.ref} AS f, bus_stage_alerts AS s WHERE a.alert_version_id = s.alert_version_id "
+        "AND a.last_feed_ts IS NULL AND a.last_fetch_id = f.fetch_id AND f.feed_ts IS NOT NULL"
+    )
     columns = ", ".join(quote_identifier(c) for c in SERVICE_ALERTS.column_names)
     warehouse.execute(
-        f"INSERT INTO {SERVICE_ALERTS.ref} ({columns}) SELECT {columns} FROM bus_stage_alerts "
+        f"INSERT INTO {SERVICE_ALERTS.ref} AS existing ({columns}) SELECT {columns} FROM bus_stage_alerts "
         "ON CONFLICT (alert_version_id) DO UPDATE SET "
-        "last_seen_at = EXCLUDED.last_seen_at, last_fetch_id = EXCLUDED.last_fetch_id, "
-        "active_at_last_seen = EXCLUDED.active_at_last_seen"
+        "first_feed_ts = least(existing.first_feed_ts, EXCLUDED.first_feed_ts), "
+        "last_feed_ts = greatest(existing.last_feed_ts, EXCLUDED.last_feed_ts), "
+        "last_seen_at = EXCLUDED.last_seen_at, "
+        "last_fetch_id = case when EXCLUDED.last_feed_ts >= coalesce(existing.last_feed_ts, EXCLUDED.last_feed_ts) "
+        "then EXCLUDED.last_fetch_id else existing.last_fetch_id end, "
+        "active_at_last_seen = case when EXCLUDED.last_feed_ts "
+        ">= coalesce(existing.last_feed_ts, EXCLUDED.last_feed_ts) "
+        "then EXCLUDED.active_at_last_seen else existing.active_at_last_seen end"
     )
     warehouse.drop_stage("bus_stage_alerts")
     warehouse.drop_stage("bus_stage_alert_entities")
@@ -170,13 +195,16 @@ def write_run(warehouse: Warehouse, values: dict[str, Any]) -> None:
     warehouse.execute(f"INSERT INTO {FETCH_RUNS.ref} ({names}) VALUES ({slots})", record)
 
 
-def last_loaded_sha(warehouse: Warehouse, feed: str) -> str | None:
+def last_loaded(warehouse: Warehouse, feed: str, source: str) -> tuple | None:
     statuses = ", ".join(f"'{s}'" for s in (*LOADED_STATUSES, "unchanged"))
-    return warehouse.scalar(
-        f"SELECT payload_sha256 FROM {FETCH_RUNS.ref} WHERE feed = :feed "
-        f"AND status IN ({statuses}) ORDER BY started_at DESC LIMIT 1",
-        {"feed": feed},
+    rows = warehouse.fetchall(
+        f"SELECT payload_sha256, feed_ts, is_full_snapshot FROM {FETCH_RUNS.ref} "
+        "WHERE feed = :feed AND source = :source AND feed_ts IS NOT NULL "
+        f"AND status IN ({statuses}) AND (status <> 'warning' OR rows_parsed > 0) "
+        "ORDER BY started_at DESC LIMIT 1",
+        {"feed": feed, "source": source},
     )
+    return rows[0] if rows else None
 
 
 def ingest_payload(
@@ -206,55 +234,77 @@ def ingest_payload(
         "payload_sha256": sha,
     }
     outcome = FetchOutcome(feed=feed, fetch_id=fetch_id, status="failed", source=source)
+    committing = False
     try:
         ensure_ready(settings)
         with session(settings) as warehouse:
-            if skip_unchanged and last_loaded_sha(warehouse, feed) == sha:
+            previous = last_loaded(warehouse, feed, source) if skip_unchanged else None
+            if previous is not None and previous[0] == sha:
                 outcome.status = "unchanged"
-                write_run(warehouse, {**audit, "status": "unchanged", "finished_at": _now()})
-                logger.info("%s unchanged since the previous fetch", feed)
-                return outcome
+                outcome.feed_ts = previous[1].isoformat()
+                write_run(
+                    warehouse,
+                    {
+                        **audit,
+                        "status": "unchanged",
+                        "finished_at": _now(),
+                        "feed_ts": previous[1],
+                        "is_full_snapshot": previous[2],
+                    },
+                )
+            else:
+                payload = json.loads(content)
+                parsed = PARSERS[feed](payload, received_at)
+                full_snapshot = (payload.get("response", payload).get("header") or {}).get("incrementality")
+                full_snapshot = full_snapshot in (None, 0, "0", "FULL_DATASET")
+                archived = None
+                if archive and settings.archive_dir is not None:
+                    try:
+                        archived = write_archive(settings.archive_dir, feed, received_at, sha, content)
+                    except OSError as error:  # Never lose a load because the archive disk is full
+                        logger.warning("Could not archive %s payload: %s", feed, error)
 
-            parsed = PARSERS[feed](json.loads(content), received_at)
-            archived = None
-            if archive and settings.archive_dir is not None:
-                try:
-                    archived = write_archive(settings.archive_dir, feed, received_at, sha, content)
-                except OSError as error:  # Never lose a load because the archive disk is full
-                    logger.warning("Could not archive %s payload: %s", feed, error)
-
-            ingested_at = _now()
-            inserted = load_parsed(warehouse, parsed, fetch_id, ingested_at)
-            write_quarantine(warehouse, feed, fetch_id, parsed.rejects, ingested_at)
-            rows = len(parsed.rows)
-            status = "empty" if parsed.entity_count == 0 else ("warning" if parsed.rejects else "success")
-            outcome.status = status
-            outcome.feed_ts = parsed.feed_ts.isoformat()
-            outcome.entities = parsed.entity_count
-            outcome.rows_parsed = rows
-            outcome.rows_inserted = inserted
-            outcome.rows_duplicate = parsed.duplicates + max(rows - inserted, 0)
-            outcome.rows_rejected = len(parsed.rejects)
-            write_run(
-                warehouse,
-                {
-                    **audit,
-                    "finished_at": _now(),
-                    "status": status,
-                    "feed_ts": parsed.feed_ts,
-                    "entity_count": parsed.entity_count,
-                    "rows_parsed": rows,
-                    "rows_inserted": inserted,
-                    "rows_duplicate": outcome.rows_duplicate,
-                    "rows_rejected": outcome.rows_rejected,
-                    "archive_path": str(archived) if archived else None,
-                },
-            )
+                ingested_at = _now()
+                inserted = load_parsed(warehouse, parsed, fetch_id, ingested_at)
+                write_quarantine(warehouse, feed, fetch_id, parsed.rejects, ingested_at)
+                rows = len(parsed.rows)
+                status = "empty" if parsed.entity_count == 0 else ("warning" if parsed.rejects else "success")
+                outcome.status = status
+                outcome.feed_ts = parsed.feed_ts.isoformat()
+                outcome.entities = parsed.entity_count
+                outcome.rows_parsed = rows
+                outcome.rows_inserted = inserted
+                outcome.rows_duplicate = parsed.duplicates + max(rows - inserted, 0)
+                outcome.rows_rejected = len(parsed.rejects)
+                write_run(
+                    warehouse,
+                    {
+                        **audit,
+                        "finished_at": _now(),
+                        "status": status,
+                        "feed_ts": parsed.feed_ts,
+                        "is_full_snapshot": full_snapshot,
+                        "entity_count": parsed.entity_count,
+                        "rows_parsed": rows,
+                        "rows_inserted": inserted,
+                        "rows_duplicate": outcome.rows_duplicate,
+                        "rows_rejected": outcome.rows_rejected,
+                        "archive_path": str(archived) if archived else None,
+                    },
+                )
+            committing = True
     except Exception as error:
-        outcome.error = f"{type(error).__name__}: {error}"[:MAX_ERROR_CHARS]
-        logger.error("%s ingestion failed: %s", feed, outcome.error)
+        message = f"{type(error).__name__}: {error}"[:MAX_ERROR_CHARS]
+        logger.error("%s ingestion failed: %s", feed, message)
+        if committing:
+            try:
+                with session(settings, read_only=True) as warehouse:
+                    if warehouse.scalar(f"SELECT 1 FROM {FETCH_RUNS.ref} WHERE fetch_id = :id", {"id": fetch_id}):
+                        return outcome
+            except Exception:
+                return FetchOutcome(feed, fetch_id, "failed", source, error="Commit unconfirmed: " + message)
         record_failure(settings, audit, error)
-        return outcome
+        return FetchOutcome(feed, fetch_id, "failed", source, error=message)
     logger.info(
         "%s %s: entities=%s parsed=%s inserted=%s duplicate=%s rejected=%s",
         feed,

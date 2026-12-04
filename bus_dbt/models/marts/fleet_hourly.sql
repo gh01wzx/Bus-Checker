@@ -1,4 +1,4 @@
-{{ config(materialized='incremental', unique_key='service_date', incremental_strategy='delete+insert', on_schema_change='fail', indexes=[{'columns': ['service_date']}]) }}
+{{ config(materialized='incremental', unique_key='service_date', incremental_strategy='delete+insert', on_schema_change='append_new_columns', indexes=[{'columns': ['service_date']}]) }}
 
 {#- Vehicles reporting positions in the Auckland region, by hour and mode, with crowding
     (occupancy) and average moving speed. Counts are position samples, not passengers. -#}
@@ -18,6 +18,7 @@ positions as (
     from {{ ref('stg_vehicle_positions') }} as p
     left join {{ ref('dim_routes') }} as r on r.route_key = p.route_key
     where p.in_region {{ in_changed('p.service_date') }}
+        {% if is_incremental() %} and p.service_date >= {{ raw_retained_since() }} {% endif %}
 )
 
 select
@@ -34,6 +35,8 @@ select
     cast(sum(case when occupancy_status in ('STANDING_ROOM_ONLY', 'CRUSHED_STANDING_ROOM_ONLY') then 1 else 0 end) as bigint) as occupancy_standing,
     cast(sum(case when occupancy_status in ('FULL', 'NOT_ACCEPTING_PASSENGERS') then 1 else 0 end) as bigint) as occupancy_full,
     avg(case when in_service and speed_kmh > 0 then speed_kmh end) as avg_moving_speed_kmh,
-    max(ingested_at) as ingested_at
+    max(ingested_at) as ingested_at,
+    count(case when in_service and speed_kmh > 0 then 1 end) as moving_samples,
+    sum(case when in_service and speed_kmh > 0 then speed_kmh else 0 end) as moving_speed_sum_kmh
 from positions
 group by 1, 2, 3, 4

@@ -344,12 +344,13 @@ class PostgresWarehouse(Warehouse):
         read_only: bool = False,
         autocommit: bool = False,
         application_name: str = "bus-checker",
+        isolation_level: str | None = None,
     ) -> None:
         import psycopg2
 
         _register_pg_types()
         self.conn = psycopg2.connect(dsn, connect_timeout=10, application_name=application_name)
-        self.conn.set_session(readonly=read_only, autocommit=autocommit)
+        self.conn.set_session(isolation_level=isolation_level, readonly=read_only, autocommit=autocommit)
         with self.conn.cursor() as cursor:
             cursor.execute("SET TIME ZONE 'UTC'")
         self._cursor_seq = 0

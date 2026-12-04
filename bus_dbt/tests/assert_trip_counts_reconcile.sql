@@ -15,10 +15,16 @@ delivery as (
     select service_date, sum(trips_tracked) as tracked, sum(trips_cancelled) as cancelled
     from {{ ref('service_delivery_hourly') }}
     where service_date >= {{ test_window_start() }} group by 1
+),
+dates as (
+    select service_date from facts union select service_date from daily union select service_date from delivery
 )
-select f.service_date
-from facts as f
-left join daily as d on d.service_date = f.service_date
-left join delivery as v on v.service_date = f.service_date
-where coalesce(d.tracked, -1) <> f.tracked or coalesce(d.cancelled, -1) <> f.cancelled
-   or coalesce(v.tracked, -1) <> f.tracked or coalesce(v.cancelled, -1) <> f.cancelled
+select dates.service_date
+from dates
+left join facts as f on f.service_date = dates.service_date
+left join daily as d on d.service_date = dates.service_date
+left join delivery as v on v.service_date = dates.service_date
+where coalesce(d.tracked, 0) <> coalesce(f.tracked, 0)
+   or coalesce(d.cancelled, 0) <> coalesce(f.cancelled, 0)
+   or coalesce(v.tracked, 0) <> coalesce(f.tracked, 0)
+   or coalesce(v.cancelled, 0) <> coalesce(f.cancelled, 0)

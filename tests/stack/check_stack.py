@@ -38,6 +38,26 @@ def main() -> None:
         app = AppTest.from_string(script, default_timeout=60).run()
         assert not app.exception, (page, [e.value for e in app.exception])
         assert not app.error, (page, [e.value for e in app.error])
+        assert not any("could not answer" in str(warning.value) for warning in app.warning), page
+        if page != "about":
+            assert app.metric or app.get("plotly_chart"), page
+        if page == "routes":
+            assert any("101" in str(frame.value) for frame in app.dataframe)
+        if page == "alerts":
+            assert any(item.label == "Active now" and item.value == "1" for item in app.metric)
+        if page == "fleet":
+            assert any(item.label == "Average moving speed" and "km/h" in item.value for item in app.metric)
+        if page == "health":
+            assert (
+                sum(
+                    item.label.startswith(("Trip updates", "Vehicle positions", "Service alerts"))
+                    for item in app.metric
+                )
+                == 3
+            )
+    home = AppTest.from_file("/opt/bus-checker/streamlit_app.py", default_timeout=60).run()
+    assert not home.exception
+    assert any(item.label == "On time" for item in home.metric)
     print(f"PASS: {settings.backend} stack — DAG output, reader permissions and {len(PAGES)} pages")
 
 

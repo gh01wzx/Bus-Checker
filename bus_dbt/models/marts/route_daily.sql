@@ -8,6 +8,8 @@ changed as (
     {{ changed_dates(ref('fct_stop_events')) }}
     union
     {{ changed_dates(ref('fct_trips')) }}
+    union
+    {{ changed_dates(ref('fct_scheduled_service')) }}
 ),
 {% endif %}
 

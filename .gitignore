@@ -11,7 +11,7 @@ htmlcov/
 data/
 *.duckdb
 *.duckdb.wal
-gtfs/
+/gtfs/
 work/
 
 # Airflow runtime files from earlier local setups

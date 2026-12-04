@@ -197,8 +197,26 @@ def build(
     """``dbt build``: seeds, models and tests in dependency order. Raises on failure."""
     ensure_ready(settings)
     command = ["build"]
+    if settings.backend == "duckdb":
+        # Parallel dbt relation swaps can race in DuckDB's shared catalog, including
+        # ordinary builds that replace several dashboard tables.
+        command += ["--threads", "1"]
     if full_refresh:
         command.append("--full-refresh")
+        with session(settings, read_only=True) as warehouse:
+            cutoff = warehouse.scalar("SELECT value FROM ops.schema_info WHERE key = 'raw_retained_since'")
+            for name in ("fct_trips", "fct_stop_events", "fleet_hourly", "route_occupancy_daily"):
+                schema = "core" if name.startswith("fct_") else "marts"
+                if (
+                    cutoff
+                    and warehouse.table_exists(schema, name)
+                    and warehouse.scalar(
+                        f"SELECT 1 FROM {schema}.{quote_identifier(name)} "
+                        "WHERE service_date < cast(:cutoff as date) LIMIT 1",
+                        {"cutoff": cutoff},
+                    )
+                ):
+                    raise ValueError(f"Full refresh could remove retained history before {cutoff} ({name})")
     if select:
         command += ["--select", select]
     if full_tests:

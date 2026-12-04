@@ -146,6 +146,8 @@ SERVICE_ALERTS = Table(
         C("last_seen_at", "timestamptz", False),
         C("last_fetch_id", "uuid", False),
         C("active_at_last_seen", "bool", False),
+        C("first_feed_ts", "timestamptz"),
+        C("last_feed_ts", "timestamptz"),
     ),
     primary_key=("alert_version_id",),
     indexes=(("last_seen_at",),),
@@ -306,6 +308,7 @@ FETCH_RUNS = Table(
         C("rows_rejected", "int"),
         C("payload_bytes", "bigint"),
         C("payload_sha256", "text"),
+        C("is_full_snapshot", "bool"),
         C("archive_path", "text"),
         C("error_type", "text"),
         C("error_message", "text"),
@@ -437,6 +440,16 @@ def ensure_schema(warehouse: Warehouse) -> None:
                 name = f"ix_{table.name}_{'_'.join(columns)}"
                 cols = ", ".join(quote_identifier(c) for c in columns)
                 warehouse.execute(f"CREATE INDEX IF NOT EXISTS {quote_identifier(name)} ON {table.ref} ({cols})")
+    for table, names in (
+        (FETCH_RUNS, ("is_full_snapshot",)),
+        (SERVICE_ALERTS, ("first_feed_ts", "last_feed_ts")),
+    ):
+        for column in table.columns:
+            if column.name in names:
+                warehouse.execute(
+                    f"ALTER TABLE {table.ref} ADD COLUMN IF NOT EXISTS "
+                    f"{quote_identifier(column.name)} {column_type(column, warehouse.kind)}"
+                )
     version = warehouse.scalar(f"SELECT value FROM {SCHEMA_INFO.ref} WHERE key = 'schema_version'")
     if version is None:
         warehouse.execute(

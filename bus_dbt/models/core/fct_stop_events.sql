@@ -25,6 +25,7 @@ reports as (
     where is_observed
         and stop_delay_sec is not null
         and stop_event_key is not null
+        {% if is_incremental() %} and service_date >= {{ raw_retained_since() }} {% endif %}
         {{ in_changed() }}
 ),
 

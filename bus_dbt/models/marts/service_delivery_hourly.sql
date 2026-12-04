@@ -5,7 +5,11 @@
 
 with
 {% if is_incremental() %}
-changed as ({{ changed_dates(ref('fct_trips')) }}),
+changed as (
+    {{ changed_dates(ref('fct_trips')) }}
+    union
+    {{ changed_dates(ref('fct_scheduled_service')) }}
+),
 {% endif %}
 
 trips as (

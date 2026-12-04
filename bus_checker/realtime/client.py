@@ -69,15 +69,18 @@ def fetch_feed(session: requests.Session, settings: Settings, feed: str) -> Fetc
         )
     except requests.RequestException as error:
         raise FetchError(f"{type(error).__name__} while requesting {feed}") from None
-    with response:
-        if response.status_code != 200:
-            raise FetchError(f"HTTP {response.status_code} from {feed}", response.status_code)
-        chunks, size = [], 0
-        for chunk in response.iter_content(chunk_size=256 * 1024):
-            size += len(chunk)
-            if size > MAX_PAYLOAD_BYTES:
-                raise FetchError(f"{feed} payload exceeds {MAX_PAYLOAD_BYTES} bytes", 200)
-            chunks.append(chunk)
+    try:
+        with response:
+            if response.status_code != 200:
+                raise FetchError(f"HTTP {response.status_code} from {feed}", response.status_code)
+            chunks, size = [], 0
+            for chunk in response.iter_content(chunk_size=256 * 1024):
+                size += len(chunk)
+                if size > MAX_PAYLOAD_BYTES:
+                    raise FetchError(f"{feed} payload exceeds {MAX_PAYLOAD_BYTES} bytes", 200)
+                chunks.append(chunk)
+    except requests.RequestException as error:
+        raise FetchError(f"{type(error).__name__} while reading {feed}", response.status_code) from None
     return Fetched(
         feed=feed,
         content=b"".join(chunks),

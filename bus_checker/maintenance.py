@@ -42,6 +42,11 @@ def maintain(settings: Settings, now: datetime | None = None) -> dict[str, Any]:
                 report[f"{table.name}_removed"] = warehouse.execute(
                     f"DELETE FROM {table.ref} WHERE service_date < :cutoff", {"cutoff": cutoff}
                 )
+            warehouse.execute(
+                "INSERT INTO ops.schema_info (key, value) VALUES ('raw_retained_since', :cutoff) "
+                "ON CONFLICT (key) DO UPDATE SET value = greatest(schema_info.value, excluded.value)",
+                {"cutoff": cutoff.isoformat()},
+            )
         ops_cutoff = now - timedelta(days=settings.ops_retention_days)
         for table, column in (
             (FETCH_RUNS, "started_at"),

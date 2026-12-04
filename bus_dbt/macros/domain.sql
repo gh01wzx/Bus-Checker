@@ -14,6 +14,23 @@
     cast(extract(epoch from ({{ later }} - {{ earlier }})) as double precision)
 {%- endmacro %}
 
+{% macro alert_active_at(periods, moment) -%}
+    ({{ periods }} = '[]' or exists (
+        select 1
+        {% if target.type == 'postgres' %}
+        from jsonb_array_elements(cast({{ periods }} as jsonb)) as p(value)
+        where (p.value ->> 0 is null or cast(p.value ->> 0 as timestamptz) <= {{ moment }})
+          and (p.value ->> 1 is null or cast(p.value ->> 1 as timestamptz) >= {{ moment }})
+        {% else %}
+        from json_each({{ periods }}) as p
+        where (try_cast(json_extract_string(p.value, '$[0]') as timestamptz) <= {{ moment }}
+               or json_extract_string(p.value, '$[0]') is null)
+          and (try_cast(json_extract_string(p.value, '$[1]') as timestamptz) >= {{ moment }}
+               or json_extract_string(p.value, '$[1]') is null)
+        {% endif %}
+    ))
+{%- endmacro %}
+
 {#- AT route ids carry a contract/version suffix ("101-202", "122-203"). The public route
     number is stable across GTFS versions and operator contracts. -#}
 {% macro route_key(route_id) -%}

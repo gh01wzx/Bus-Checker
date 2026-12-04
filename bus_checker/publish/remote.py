@@ -2,7 +2,7 @@
 
 The publication runs in a single remote transaction, so the online dashboard always sees
 one complete publication. Date-partitioned marts are synchronised incrementally: the last
-``BUS_PUBLISH_LOOKBACK_DAYS`` are always replaced, older dates only when their row count
+``BUS_PUBLISH_LOOKBACK_DAYS`` are always replaced, older dates only when their content
 differs. When the published marts exceed ``BUS_PUBLISH_MAX_MB`` the oldest service dates
 are deleted first, so the free tier's storage limit is never reached. Small tables are
 replaced in full, and skipped when unchanged.
@@ -13,11 +13,12 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import time
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from bus_checker.config import ConfigError, Settings
-from bus_checker.ids import new_uuid
+from bus_checker.ids import canonical_json, new_uuid
 from bus_checker.publish.contract import (
     MARTS,
     MARTS_SCHEMA,
@@ -30,10 +31,10 @@ from bus_checker.publish.contract import (
 )
 from bus_checker.publish.records import record_publication
 from bus_checker.warehouse import (
+    PostgresWarehouse,
     Warehouse,
     open_dashboard_source,
     open_url,
-    open_warehouse,
     quote_identifier,
 )
 
@@ -99,11 +100,8 @@ def _load_state(target: Warehouse) -> dict[str, str]:
 
 def _save_state(target: Warehouse, state: dict[str, str]) -> None:
     target.execute(f"DELETE FROM {_ref(PUBLICATION_STATE)}")
-    for name, fingerprint in sorted(state.items()):
-        target.execute(
-            f"INSERT INTO {_ref(PUBLICATION_STATE)} VALUES (:name, :fingerprint)",
-            {"name": name, "fingerprint": fingerprint},
-        )
+    if state:
+        target.copy_rows(_ref(PUBLICATION_STATE), ["table_name", "fingerprint"], sorted(state.items()))
 
 
 def _sync_small(
@@ -136,6 +134,25 @@ def _as_date(value: Any) -> date:
     return value.date() if isinstance(value, datetime) else value
 
 
+def _partition_fingerprints(
+    source: Warehouse, table: MartTable, column: str, names: list[str], start: date
+) -> dict[date, str]:
+    fields = ", ".join(quote_identifier(name) for name in names)
+    order = ", ".join(str(index + 2) for index, name in enumerate(names) if name != table.date_column)
+    ordered = f"1, {order}" if order else "1"
+    digests = {}
+    for chunk in source.iterate(
+        f"SELECT {column}, {fields} FROM {_ref(table.name)} WHERE {column} >= :start ORDER BY {ordered}",
+        {"start": start},
+    ):
+        for day, *values in chunk:
+            key = _as_date(day)
+            if key not in digests:
+                digests[key] = hashlib.sha256()
+            digests[key].update((canonical_json(values) + "\n").encode("utf-8"))
+    return {day: digest.hexdigest() for day, digest in digests.items()}
+
+
 def _sync_partitioned(
     settings: Settings,
     source: Warehouse,
@@ -144,11 +161,14 @@ def _sync_partitioned(
     names: list[str],
     fresh: bool,
     floor: date | None,
+    state: dict[str, str],
 ) -> dict[str, Any]:
     """Synchronise one date-partitioned mart. Dates before ``floor`` (trimmed by the size
     cap) or outside the optional day window are never published again."""
     assert table.date_column
     column = quote_identifier(table.date_column)
+    prefix = f"partition:{table.name}:"
+    previous = {key: state.pop(key) for key in list(state) if key.startswith(prefix)}
     latest = source.scalar(f"SELECT max({column}) FROM {_ref(table.name)}")
     if latest is None:
         removed = target.execute(f"DELETE FROM {_ref(table.name)}")
@@ -160,25 +180,34 @@ def _sync_partitioned(
     start: date = max(bounds) if bounds else date.min
     lookback: date = latest - timedelta(days=settings.publish_lookback_days - 1)
 
-    local = dict(
-        source.fetchall(
-            f"SELECT {column}, count(*) FROM {_ref(table.name)} WHERE {column} >= :start GROUP BY 1",
-            {"start": start},
-        )
-    )
+    checking = time.monotonic()
+    local = _partition_fingerprints(source, table, column, names, start)
+    fingerprint_sec = time.monotonic() - checking
     remote = {} if fresh else dict(target.fetchall(f"SELECT {column}, count(*) FROM {_ref(table.name)} GROUP BY 1"))
-    local = {_as_date(k): v for k, v in local.items()}
     remote = {_as_date(k): v for k, v in remote.items()}
 
     removed = target.execute(f"DELETE FROM {_ref(table.name)} WHERE {column} < :start", {"start": start})
     stale = [d for d in remote if d >= start and d not in local]
-    changed = sorted(d for d, n in local.items() if d >= lookback or remote.get(d) != n)
+    changed = sorted(
+        day
+        for day, digest in local.items()
+        if day >= lookback or day not in remote or previous.get(prefix + day.isoformat()) != digest
+    )
+    copying = time.monotonic()
     rows = 0
     for day in sorted(set(stale) | set(changed)):
         removed += target.execute(f"DELETE FROM {_ref(table.name)} WHERE {column} = :day", {"day": day})
     for day in changed:
         rows += _copy(source, target, table, names, f"WHERE {column} = :day", {"day": day})
-    return {"rows": rows, "dates": len(changed), "removed": removed, "window_start": start.isoformat()}
+    state.update((prefix + day.isoformat(), digest) for day, digest in local.items())
+    return {
+        "rows": rows,
+        "dates": len(changed),
+        "removed": removed,
+        "window_start": start.isoformat(),
+        "fingerprint_sec": round(fingerprint_sec, 3),
+        "copy_sec": round(time.monotonic() - copying, 3),
+    }
 
 
 # Per-row overhead on top of pg_column_size(row): heap tuple header and line pointer (~28 B)
@@ -239,6 +268,9 @@ def _enforce_size_cap(settings: Settings, target: Warehouse, state: dict[str, st
             )
     previous = state.get(FLOOR_KEY)
     state[FLOOR_KEY] = max(floor, date.fromisoformat(previous)).isoformat() if previous else floor.isoformat()
+    for key in list(state):
+        if key.startswith("partition:") and key.rsplit(":", 1)[1] < state[FLOOR_KEY]:
+            del state[key]
     logger.info("Size cap: removed %s rows before %s; ~%.1f MB remain", removed, floor, total / 2**20)
     report.update(floor=state[FLOOR_KEY], rows_removed=removed, estimated_mb_after=round(total / 2**20, 1))
     return report
@@ -267,7 +299,9 @@ def sync_remote(settings: Settings, *, full: bool = False) -> dict[str, Any]:
     # DuckDB: read the published snapshot (never contends with the writer).
     # PostgreSQL: a read-only transaction, so large tables stream via a server-side cursor.
     source = (
-        open_dashboard_source(settings) if settings.backend == "duckdb" else open_warehouse(settings, read_only=True)
+        open_dashboard_source(settings)
+        if settings.backend == "duckdb"
+        else PostgresWarehouse(settings.postgres_dsn, read_only=True, isolation_level="REPEATABLE READ")
     )
     try:
         target = open_url(settings.publish_url)
@@ -296,7 +330,7 @@ def sync_remote(settings: Settings, *, full: bool = False) -> dict[str, Any]:
             if table.date_column is None:
                 report[table.name] = _sync_small(source, target, table, names, fresh, state)
             else:
-                report[table.name] = _sync_partitioned(settings, source, target, table, names, fresh, floor)
+                report[table.name] = _sync_partitioned(settings, source, target, table, names, fresh, floor, state)
             report[table.name]["recreated"] = fresh
 
         size_cap = _enforce_size_cap(settings, target, state)

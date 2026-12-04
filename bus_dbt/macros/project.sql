@@ -13,7 +13,8 @@
     with `where: "service_date >= __test_window_start__"`. -#}
 {% macro test_window_start() -%}
     {%- set days = var('test_window_days') | int -%}
-    {%- set start = (modules.datetime.date.today() - modules.datetime.timedelta(days=days)).isoformat() -%}
+    {%- set today = run_started_at.astimezone(modules.pytz.timezone(var('local_timezone'))).date() -%}
+    {%- set start = (today - modules.datetime.timedelta(days=days)).isoformat() -%}
     cast('{{ start }}' as date)
 {%- endmacro %}
 
@@ -41,6 +42,13 @@
         select coalesce(max({{ watermark }}), cast('1970-01-01 00:00:00+00' as timestamp with time zone))
         from {{ this }}
     ) - interval '{{ var("watermark_lookback_minutes") }} minutes'
+{%- endmacro %}
+
+{% macro raw_retained_since() -%}
+    coalesce(
+        (select cast(value as date) from ops.schema_info where key = 'raw_retained_since'),
+        cast('1900-01-01' as date)
+    )
 {%- endmacro %}
 
 

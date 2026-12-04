@@ -12,6 +12,7 @@ select
     http_status,
     feed_ts,
     {{ seconds_between('started_at', 'feed_ts') }} as feed_lag_sec,
+    is_full_snapshot,
     entity_count,
     rows_parsed,
     rows_inserted,

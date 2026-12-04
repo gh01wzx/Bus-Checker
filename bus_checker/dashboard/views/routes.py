@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from hashlib import sha256
+
 import pandas as pd
 import plotly.express as px
 import streamlit as st
@@ -50,11 +52,14 @@ def render() -> None:
     )
     sort = top[1].selectbox(
         "Sort by",
-        ["Least reliable", "Most reliable", "Most late", "Most observed", "Most cancelled"],
+        ["Least reliable", "Most reliable", "Most late", "Most observed", "Highest cancellation rate"],
         key="routes_sort",
     )
     search = top[2].text_input("Find a route", key="routes_search", placeholder="Number or destination")
-    eligible = ranked[ranked["events"] >= minimum]
+    ranking_filter = (
+        ranked["trips_scheduled"] > 0 if sort == "Highest cancellation rate" else ranked["events"] >= minimum
+    )
+    eligible = ranked[ranking_filter]
     if search:
         needle = search.strip().lower()
         eligible = eligible[
@@ -66,10 +71,13 @@ def render() -> None:
         "Most reliable": ("on_time_pct", False),
         "Most late": ("late_pct", False),
         "Most observed": ("events", False),
-        "Most cancelled": ("cancel_pct", False),
+        "Highest cancellation rate": ("cancel_pct", False),
     }[sort]
-    eligible = eligible.sort_values(column, ascending=ascending, na_position="last")
-    st.caption(f"{len(eligible)} of {len(ranked)} routes meet the minimum.")
+    eligible = eligible.sort_values([column, "route_key"], ascending=[ascending, True], na_position="last")
+    if eligible.empty:
+        ui.empty("No routes match these filters.")
+        return
+    st.caption(f"{len(eligible)} of {len(ranked)} routes match these filters.")
     table = eligible[
         [
             "route_key",
@@ -86,12 +94,20 @@ def render() -> None:
             "cancel_pct",
         ]
     ]
-    picked = st.dataframe(
+    options = table["route_key"].tolist()
+    table_key = "routes_table_" + sha256(repr(options).encode()).hexdigest()[:16]
+
+    def select_row() -> None:
+        rows = st.session_state[table_key].selection.rows
+        if rows and 0 <= rows[0] < len(options):
+            st.session_state["routes_focus_box"] = options[rows[0]]
+
+    st.dataframe(
         table,
         hide_index=True,
-        on_select="rerun",
+        on_select=select_row,
         selection_mode="single-row",
-        key="routes_table",
+        key=table_key,
         height=360,
         column_config={
             "route_key": st.column_config.TextColumn("Route", width="small"),
@@ -114,18 +130,13 @@ def render() -> None:
     )
     ui.download(table, "route-reliability.csv")
 
-    options = eligible["route_key"].tolist() or ranked["route_key"].tolist()
     labels = dict(zip(ranked["route_key"], ranked["route_label"], strict=True))
-    chosen_rows = picked.selection.rows if picked and picked.selection else []
-    default = (
-        table.iloc[chosen_rows[0]]["route_key"] if chosen_rows else st.session_state.get("routes_focus", options[0])
-    )
-    if default not in options:
-        default = options[0]
+    if st.session_state.get("routes_focus_box") not in options:
+        saved = st.session_state.get("routes_focus")
+        st.session_state["routes_focus_box"] = saved if saved in options else options[0]
     route_key = st.selectbox(
         "Route details",
         options,
-        index=options.index(default),
         format_func=lambda k: labels.get(k, k),
         key="routes_focus_box",
     )
@@ -145,8 +156,8 @@ def detail(selection: Filters, route_key: str, summary: pd.Series) -> None:
     )
     cols = st.columns(5)
     ui.metric(cols[0], "On time", ui.fmt_pct(summary["on_time_pct"]))
-    ui.metric(cols[1], "Median delay", ui.fmt_minutes(quantiles[0.5]))
-    ui.metric(cols[2], "P90 delay", ui.fmt_minutes(quantiles[0.9]))
+    ui.metric(cols[1], "Median delay", stats.delay_estimate_text(quantiles[0.5]))
+    ui.metric(cols[2], "P90 delay", stats.delay_estimate_text(quantiles[0.9]))
     ui.metric(
         cols[3],
         "Trips tracked",
@@ -247,6 +258,7 @@ def detail(selection: Filters, route_key: str, summary: pd.Series) -> None:
         if cancelled.empty:
             st.success("No cancelled trips reported for this route in the period.", icon=":material/check_circle:")
         else:
+            st.caption(f"Showing up to 1,000 cancelled trips ({len(cancelled):,} shown).")
             st.dataframe(
                 cancelled.assign(first_seen_at=ui.to_local(cancelled["first_seen_at"]).dt.strftime("%d %b %H:%M"))[
                     ["service_date", "start_time", "direction_id", "trip_headsign", "first_seen_at"]

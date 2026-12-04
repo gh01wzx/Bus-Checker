@@ -39,11 +39,12 @@ def render() -> None:
             else None
         )
         healthy = age is not None and age <= STALE_MIN and r["last_status"] != "failed"
+        reference = ui.local_time(r["reference_ts"], "%d %b %H:%M")
         ui.metric(
             column,
             f"{label} {'●' if healthy else '▲'}",
             ui.fmt_age(r["last_success_at"]),
-            f"{int(r['failures_24h'])} failures / {int(r['attempts_24h'])} in 24 h",
+            f"{int(r['failures_24h'])} failures / {int(r['attempts_24h'])} in 24 h to {reference}",
             neutral=True,
             help=f"Last status: {r['last_status']}. Feed lag ≈ {ui.fmt_int(r['avg_feed_lag_sec_24h'])} s.",
         )
@@ -156,18 +157,8 @@ def render() -> None:
             labels={"collection_date": "", "rows_inserted": "New rows", "feed_label": ""},
         )
         ui.plot(fig, key="health_volume", xaxis="date", height=300)
-        expected = 288
-        coverage = volume[volume["feed"] == "trip_updates"].assign(
-            completeness=lambda f: 100 * (f["attempts"] - f["failures"]) / expected
-        )
-        st.caption(
-            "Collection runs every 5 minutes (288 attempts per day). Latest day completeness: "
-            + (
-                ui.fmt_pct(coverage.sort_values("collection_date")["completeness"].iloc[-1])
-                if not coverage.empty
-                else "—"
-            )
-        )
+        latest_day = pd.Timestamp(volume["collection_date"].max()).date()
+        ui.collection_caption(latest_day, latest_day, volume)
 
     left, right = st.columns(2)
     with left:
