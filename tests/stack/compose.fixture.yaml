@@ -1,6 +1,10 @@
 # Overlay for the end-to-end stack test: replaces the AT API with a local fixture server.
 #   docker compose -f compose.yaml -f tests/stack/compose.fixture.yaml up -d --build --wait
 services:
+  airflow-init:
+    environment:
+      LOCAL_AIRFLOW_ADMIN_PASSWORD: admin
+
   fixture:
     image: bus-checker:2.0.0
     pull_policy: never

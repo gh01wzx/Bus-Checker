@@ -30,7 +30,7 @@ def render() -> None:
     ui.metric(
         cols[0],
         "Scheduled trips",
-        ui.fmt_int(t["trips_scheduled"]),
+        ui.fmt_int(t["trips_scheduled"] if scheduled_days else None),
         help="From the GTFS timetable saved when the date was first modelled.",
     )
     ui.metric(
@@ -51,14 +51,18 @@ def render() -> None:
     ui.metric(
         cols[3],
         "Scheduled, not seen",
-        ui.fmt_int(untracked),
+        ui.fmt_int(untracked if scheduled_days else None),
         help="No realtime data at all. Often a tracking gap (or collection outage), not a missed trip.",
     )
 
     by_day = daily.groupby("service_date", as_index=False)[
         ["trips_scheduled", "trips_tracked", "trips_cancelled"]
     ].sum()
-    by_day["not_seen"] = (by_day["trips_scheduled"] - by_day["trips_tracked"] - by_day["trips_cancelled"]).clip(lower=0)
+    by_day["not_seen"] = (
+        (by_day["trips_scheduled"] - by_day["trips_tracked"] - by_day["trips_cancelled"])
+        .clip(lower=0)
+        .where(by_day["trips_scheduled"] > 0)
+    )
     long = by_day.melt(
         id_vars="service_date",
         value_vars=["trips_tracked", "trips_cancelled", "not_seen"],

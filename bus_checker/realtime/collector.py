@@ -341,6 +341,8 @@ def record_failure(settings: Settings, audit: dict[str, Any], error: BaseExcepti
 def collect(settings: Settings, feeds: Iterable[str] = FEEDS, run_id: str | None = None) -> list[FetchOutcome]:
     """Fetch the requested feeds concurrently, then load them one at a time."""
     feeds = list(dict.fromkeys(feeds))
+    if not feeds:
+        return []
     unknown = set(feeds) - set(FEEDS)
     if unknown:
         raise ValueError(f"Unknown feed(s): {', '.join(sorted(unknown))}")

@@ -48,7 +48,7 @@ def render() -> None:
     cols = st.columns(4)
     ui.metric(cols[0], "Active now", ui.fmt_int(len(active)))
     ui.metric(cols[1], "Severe", ui.fmt_int((active["severity"] == "SEVERE").sum()))
-    ui.metric(cols[2], "Scheduled (not yet active)", ui.fmt_int(len(published) - len(active)))
+    ui.metric(cols[2], "Published, inactive", ui.fmt_int(len(published) - len(active)))
     ui.metric(
         cols[3],
         "Routes affected now",

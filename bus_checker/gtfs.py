@@ -10,7 +10,6 @@ needs the 1M-row ``stop_times.txt`` or 600k-row ``shapes.txt``:
 
 from __future__ import annotations
 
-import io
 import json
 import logging
 import tempfile
@@ -559,12 +558,3 @@ def _unchanged(settings: Settings, audit: dict[str, Any], last: dict[str, Any] |
         )
     logger.info("GTFS reference unchanged: %s", message)
     return GtfsOutcome("unchanged", audit["load_id"], audit.get("sha256"), message=message)
-
-
-def zip_directory(directory: Path) -> bytes:
-    """Build an in-memory GTFS zip from a folder of .txt files (used by test fixtures)."""
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-        for member in sorted(directory.glob("*.txt")):
-            archive.write(member, member.name)
-    return buffer.getvalue()

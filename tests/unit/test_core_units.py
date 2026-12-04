@@ -13,10 +13,15 @@ from bus_checker.dashboard.stats import histogram_quantiles, rollup, totals
 from bus_checker.ids import stable_uuid
 from bus_checker.publish.contract import ddl_type, pg_type
 from bus_checker.realtime.archive import infer_feed, purge_archive, read_archive, received_time, write_archive
+from bus_checker.realtime.collector import collect
 from bus_checker.warehouse import _csv_field, to_duckdb_sql, to_psycopg_sql
 
 
 # ----------------------------------------------------------------------------- config
+def test_empty_collection_needs_no_credentials():
+    assert collect(Settings.from_env({}), feeds=[]) == []
+
+
 def test_settings_defaults_and_validation(tmp_path):
     settings = Settings.from_env({"BUS_ARCHIVE_DIR": "off"})
     assert settings.backend == "duckdb"
