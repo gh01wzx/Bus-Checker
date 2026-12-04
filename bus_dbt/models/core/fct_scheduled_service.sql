@@ -1,6 +1,7 @@
 {{
     config(
         materialized='incremental',
+        full_refresh=false,
         unique_key='service_date',
         incremental_strategy='delete+insert',
         on_schema_change='fail',
@@ -14,17 +15,14 @@
     GTFS refreshes do not rewrite the timetable that applied at the time.
 -#}
 
-with
-{% if is_incremental() %}
-changed as ({{ changed_dates(ref('fct_trips')) }}),
-{% endif %}
-
-dates as (
+with dates as (
     -- Only dates with observed service: advance cancellations for tomorrow must not
     -- create a timetable for a day that has not happened yet.
-    select service_date, max(ingested_at) as ingested_at
-    from {{ ref('fct_trips') }}
-    where true {{ in_changed() }}
+    select t.service_date
+    from {{ ref('fct_trips') }} as t
+    {% if is_incremental() %}
+    where not exists (select 1 from {{ this }} as saved where saved.service_date = t.service_date)
+    {% endif %}
     group by 1
     having sum(stops_observed) > 0
 ),
@@ -74,7 +72,7 @@ select
     t.direction_id,
     coalesce(t.start_hour, -1) as start_hour,
     cast(count(*) as bigint) as trips_scheduled,
-    max(d.ingested_at) as ingested_at
+    current_timestamp as ingested_at
 from running as r
 join {{ ref('stg_gtfs_trips') }} as t on t.service_id = r.service_id
 join dates as d on d.service_date = r.service_date

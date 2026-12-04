@@ -14,6 +14,7 @@ reports as (
         max(ingested_at) as ingested_at
     from {{ ref('stg_vehicle_positions') }}
     where in_service and in_region and route_key is not null and occupancy_status is not null
+        {% if is_incremental() %} and service_date >= {{ raw_retained_since() }} {% endif %}
         {{ in_changed() }}
     group by 1, 2, 3
 )

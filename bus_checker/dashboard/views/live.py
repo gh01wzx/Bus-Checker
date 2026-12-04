@@ -30,7 +30,12 @@ def _live() -> None:
         st.warning(f"{error} Retrying every minute.", icon=":material/database:")
         return
     if vehicles.empty:
-        ui.empty("No vehicle positions have been collected yet.")
+        health = queries.pipeline("pipeline_feed_status")
+        source_time = health.loc[health["feed"] == "vehicle_positions", "last_feed_ts"].max()
+        if pd.notna(source_time):
+            ui.empty(f"No recent positions in the vehicle feed as of {ui.local_time(source_time, '%d %b %H:%M')}.")
+        else:
+            ui.empty("No vehicle positions have been collected yet.")
         return
     as_of = vehicles["as_of"].max()
     age_min = (pd.Timestamp.now(tz="UTC") - pd.Timestamp(as_of)).total_seconds() / 60
@@ -51,14 +56,20 @@ def _live() -> None:
     modes = sorted(m for m in vehicles["mode"].dropna().unique() if m != "Not in service")
     picked_modes = controls[0].pills("Mode", modes, selection_mode="multi", default=modes, key="live_modes")
     show_idle = controls[1].toggle("Show vehicles not in service", value=False, key="live_idle")
-    route_options = sorted(vehicles.loc[vehicles["in_service"], "route"].dropna().unique())
-    picked_routes = controls[2].multiselect("Routes", route_options, key="live_routes", placeholder="All routes")
+    route_rows = vehicles.loc[vehicles["in_service"], ["route_key", "route"]].dropna().drop_duplicates("route_key")
+    duplicate_labels = route_rows["route"].duplicated(keep=False)
+    route_rows.loc[duplicate_labels, "route"] += " (" + route_rows.loc[duplicate_labels, "route_key"] + ")"
+    route_labels = dict(zip(route_rows["route_key"], route_rows["route"], strict=True))
+    route_options = sorted(route_labels, key=lambda key: (route_labels[key], key))
+    picked_routes = controls[2].multiselect(
+        "Routes", route_options, format_func=route_labels.__getitem__, key="live_routes", placeholder="All routes"
+    )
 
     shown = vehicles[vehicles["mode"].isin(picked_modes or modes) | (show_idle & ~vehicles["in_service"])]
     if not show_idle:
         shown = shown[shown["in_service"]]
     if picked_routes:
-        shown = shown[shown["route"].isin(picked_routes)]
+        shown = shown[shown["route_key"].isin(picked_routes)]
 
     in_service = shown[shown["in_service"]]
     with_delay = in_service.dropna(subset=["delay_sec"])
@@ -98,21 +109,20 @@ def _live() -> None:
         height=620,
     )
     fig.update_traces(marker={"size": 9, "opacity": 0.85})
-    if len(picked_routes) == 1:
-        route_key = shown.loc[shown["route"] == picked_routes[0], "route_key"].dropna()
-        if not route_key.empty:
-            shape = queries.route_shape(route_key.iloc[0])
-            for direction, line in shape.groupby("direction_id"):
-                fig.add_trace(
-                    go.Scattermap(
-                        lat=line["latitude"],
-                        lon=line["longitude"],
-                        mode="lines",
-                        line={"width": 3, "color": "#0F172A" if direction == 0 else "#64748B"},
-                        name=f"Route {picked_routes[0]} · {ui.DIRECTION_LABELS.get(int(direction), direction)}",
-                        hoverinfo="skip",
-                    )
+    if len(picked_routes) == 1 and not shown.empty:
+        shape = queries.route_shape(picked_routes[0])
+        for direction, line in shape.groupby("direction_id"):
+            direction_label = ui.DIRECTION_LABELS.get(int(direction), direction)
+            fig.add_trace(
+                go.Scattermap(
+                    lat=line["latitude"],
+                    lon=line["longitude"],
+                    mode="lines",
+                    line={"width": 3, "color": "#0F172A" if direction == 0 else "#64748B"},
+                    name=f"Route {route_labels[picked_routes[0]]} · {direction_label}",
+                    hoverinfo="skip",
                 )
+            )
     ui.plot(fig, key="live_map")
     st.caption("Basemap © OpenStreetMap contributors © CARTO. Vehicles outside the Auckland region are hidden.")
 

@@ -14,7 +14,7 @@ def render() -> None:
 * **Stop event** — one trip serving one stop. Auckland Transport's realtime feed reports the delay
   at the stop a vehicle has just served. Every five minutes the collector stores each report
   once; the warehouse keeps the **latest observed report per trip and stop**. Reports whose time
-  is still in the future are *predictions* and are excluded from reliability figures.
+    is more than 60 seconds ahead of its feed timestamp are *predictions* and are excluded.
 * **On time** — a reported delay between **1 minute early and 5 minutes late** (−60 s to +300 s,
   inclusive). **Early** is more than 60 s early, **late** more than 300 s late.
 * **Percentiles** (median, P90, P95) come from one-minute delay buckets of individual stop events,
@@ -22,7 +22,7 @@ def render() -> None:
   (≤ −15 min and ≥ +30 min).
 * **Tracked trip** — a trip with at least one observed stop event. **Cancelled** — the feed's latest
   report cancels the trip and no stop was observed. **Scheduled** trips come from the GTFS timetable
-  that applied on each date.
+  saved when each date was first modelled. Dates without a saved timetable have unknown planned coverage.
 * **Routes** are keyed by their public number (``70``, ``NX1``); AT's contract/version suffix in
   the route id is dropped so history stays continuous across timetable versions. **Stops** are keyed
   by their public stop code.

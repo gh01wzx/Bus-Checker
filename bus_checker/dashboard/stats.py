@@ -4,10 +4,57 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 
 COUNT_COLUMNS = ("events", "on_time", "early", "late", "delay_sum_sec")
+AUCKLAND = ZoneInfo("Pacific/Auckland")
+
+
+def collection_coverage(
+    volume: pd.DataFrame, start: date, end: date, feed: str = "trip_updates"
+) -> tuple[int, int, int, datetime] | None:
+    if volume.empty or "successful_api_slots" not in volume:
+        return None
+    rows = volume[volume["feed"] == feed]
+    if rows.empty or rows["first_api_date"].isna().all():
+        return None
+    as_of = pd.Timestamp(rows["coverage_as_of"].max()).to_pydatetime().astimezone(UTC)
+    # The first attempt alone does not establish coverage for the earlier part of that day.
+    first = max(pd.Timestamp(rows["first_api_date"].min()).date(), pd.Timestamp(rows["collection_date"].min()).date())
+    end = min(end, as_of.astimezone(AUCKLAND).date())
+    day = max(start, first)
+    slots = expected = days = 0
+    observed = {pd.Timestamp(row.collection_date).date(): row.successful_api_slots for row in rows.itertuples()}
+    while day <= end:
+        midnight = datetime.combine(day, time(), AUCKLAND).astimezone(UTC)
+        following = datetime.combine(day + timedelta(days=1), time(), AUCKLAND).astimezone(UTC)
+        count = int((min(as_of, following) - midnight).total_seconds() // 300)
+        if day > first or day in observed:
+            expected += max(count, 0)
+            slots += observed.get(day, 0)
+            days += 1
+        day += timedelta(days=1)
+    return slots, expected, days, as_of
+
+
+@dataclass(frozen=True)
+class DelayBound:
+    symbol: str
+    seconds: float
+
+
+def delay_estimate_text(value: float | DelayBound | None, *, unit: bool = True) -> str:
+    if value is None:
+        return "-"
+    if isinstance(value, DelayBound):
+        text = f"{value.symbol}{value.seconds / 60:g}"
+    else:
+        text = f"{value / 60:.1f}"
+    return f"{text} min" if unit else text
 
 
 def ratio(numerator: float, denominator: float) -> float | None:
@@ -55,8 +102,12 @@ def _pct(numerator: float, denominator: float) -> float | None:
 
 
 def histogram_quantiles(
-    buckets: pd.Series, counts: pd.Series, quantiles: Sequence[float] = (0.5, 0.9, 0.95)
-) -> dict[float, float | None]:
+    buckets: pd.Series,
+    counts: pd.Series,
+    quantiles: Sequence[float] = (0.5, 0.9, 0.95),
+    *,
+    limits: tuple[int, int] = (-15, 30),
+) -> dict[float, float | DelayBound | None]:
     """Approximate delay quantiles (seconds) from one-minute histogram buckets.
 
     Bucket ``b`` holds delays in ``[60*b, 60*(b+1))`` seconds; edge buckets hold the clamped
@@ -69,7 +120,7 @@ def histogram_quantiles(
         .sort_values("bucket")
     )
     total = float(frame["count"].sum())
-    result: dict[float, float | None] = {}
+    result: dict[float, float | DelayBound | None] = {}
     if total <= 0:
         return dict.fromkeys(quantiles)
     cumulative = frame["count"].cumsum().to_numpy()
@@ -78,6 +129,12 @@ def histogram_quantiles(
     for q in quantiles:
         target = q * total
         index = int((cumulative >= target).argmax())
+        if starts[index] == limits[0]:
+            result[q] = DelayBound("<", (limits[0] + 1) * 60)
+            continue
+        if starts[index] == limits[1]:
+            result[q] = DelayBound("≥", limits[1] * 60)
+            continue
         before = cumulative[index] - sizes[index]
         fraction = (target - before) / sizes[index] if sizes[index] else 0.0
         result[q] = float((starts[index] + fraction) * 60)

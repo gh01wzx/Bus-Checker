@@ -1,0 +1,4 @@
+agency_id,agency_name,agency_url,agency_timezone
+NZB,New Zealand Bus,https://example.org,Pacific/Auckland
+RTH,Ritchies Transport,https://example.org,Pacific/Auckland
+AM,AT Metro,https://example.org,Pacific/Auckland

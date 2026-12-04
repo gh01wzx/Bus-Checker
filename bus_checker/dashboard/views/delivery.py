@@ -15,17 +15,23 @@ def render() -> None:
     selection = filters.sidebar()
     if selection is None:
         return
+    ui.collection_caption(selection.start, selection.end)
     daily = queries.network_daily(selection)
     if daily.empty:
         ui.empty("No data for these filters.")
         return
+    scheduled_days = daily.loc[daily["trips_scheduled"] > 0, "service_date"].nunique()
+    st.caption(
+        f"Saved timetables with scheduled trips for {scheduled_days} of {selection.days} selected dates. "
+        "Dates without a saved timetable have unknown scheduled coverage."
+    )
     t = stats.totals(daily, ("trips_scheduled", "trips_tracked", "trips_cancelled", "trips_reported"))
     cols = st.columns(4)
     ui.metric(
         cols[0],
         "Scheduled trips",
         ui.fmt_int(t["trips_scheduled"]),
-        help="From the GTFS timetable that applied on each date.",
+        help="From the GTFS timetable saved when the date was first modelled.",
     )
     ui.metric(
         cols[1],
@@ -105,7 +111,7 @@ def render() -> None:
             worst["cancel_pct"] = (
                 100 * worst["trips_cancelled"] / worst["trips_scheduled"].where(worst["trips_scheduled"] > 0)
             )
-            top = worst.sort_values("trips_cancelled", ascending=False).head(15).iloc[::-1]
+            top = worst.sort_values(["trips_cancelled", "route_key"], ascending=[False, True]).head(15).iloc[::-1]
             fig = px.bar(
                 top,
                 x="trips_cancelled",
@@ -121,6 +127,7 @@ def render() -> None:
     if cancelled.empty:
         ui.empty("No cancelled trips in the period.")
         return
+    st.caption(f"Showing up to 1,000 cancelled trips ({len(cancelled):,} shown). The CSV exports these rows.")
     shown = cancelled.assign(first_seen_at=ui.to_local(cancelled["first_seen_at"]).dt.strftime("%d %b %H:%M"))
     st.dataframe(
         shown[["service_date", "route_short_name", "start_time", "trip_headsign", "first_seen_at"]],

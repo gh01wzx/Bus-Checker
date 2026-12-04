@@ -1,36 +1,34 @@
--- route_daily, route_hourly, the delay histogram and stop_daily all count the same events.
+-- Each mart is compared with the population of events eligible for that mart.
 with facts as (
-    select service_date, count(*) as n from {{ ref('fct_stop_events') }}
-    where route_key is not null and service_date >= {{ test_window_start() }}
+    select e.service_date,
+        count(*) as routes,
+        count(e.stop_key) as stops,
+        count(r.route_key) as network
+    from {{ ref('fct_stop_events') }} as e
+    left join {{ ref('dim_routes') }} as r on r.route_key = e.route_key
+    where e.route_key is not null and e.service_date >= {{ test_window_start() }}
     group by 1
 ),
-daily as (
-    select service_date, sum(events) as n from {{ ref('route_daily') }}
-    where service_date >= {{ test_window_start() }} group by 1
+marts as (
+    {% for relation in ('route_daily', 'route_hourly', 'route_delay_histogram', 'stop_daily', 'network_daily') %}
+    select service_date, '{{ relation }}' as mart, sum(events) as n
+    from {{ ref(relation) }} where service_date >= {{ test_window_start() }} group by 1
+    {% if not loop.last %} union all {% endif %}
+    {% endfor %}
 ),
-hourly as (
-    select service_date, sum(events) as n from {{ ref('route_hourly') }}
-    where service_date >= {{ test_window_start() }} group by 1
-),
-histogram as (
-    select service_date, sum(events) as n from {{ ref('route_delay_histogram') }}
-    where service_date >= {{ test_window_start() }} group by 1
-),
-stops as (
-    select service_date, sum(events) as n from {{ ref('stop_daily') }}
-    where service_date >= {{ test_window_start() }} group by 1
-),
-network as (
-    select service_date, sum(events) as n from {{ ref('network_daily') }}
-    where service_date >= {{ test_window_start() }} group by 1
+expected as (
+    {% for relation in ('route_daily', 'route_hourly', 'route_delay_histogram', 'stop_daily', 'network_daily') %}
+    select service_date, '{{ relation }}' as mart,
+        {% if relation == 'stop_daily' %} stops
+        {% elif relation == 'network_daily' %} network
+        {% else %} routes
+        {% endif %} as n
+    from facts
+    {% if not loop.last %} union all {% endif %}
+    {% endfor %}
 )
-select f.service_date, f.n as facts, d.n as daily, h.n as hourly, g.n as histogram, n.n as network
-from facts as f
-left join daily as d on d.service_date = f.service_date
-left join hourly as h on h.service_date = f.service_date
-left join histogram as g on g.service_date = f.service_date
-left join network as n on n.service_date = f.service_date
-where coalesce(d.n, -1) <> f.n
-   or coalesce(h.n, -1) <> f.n
-   or coalesce(g.n, -1) <> f.n
-   or coalesce(n.n, -1) <> f.n
+select coalesce(m.service_date, e.service_date) as service_date,
+    coalesce(m.mart, e.mart) as mart, m.n as actual, e.n as expected
+from marts as m
+full outer join expected as e on m.service_date = e.service_date and m.mart = e.mart
+where coalesce(m.n, 0) <> coalesce(e.n, 0)

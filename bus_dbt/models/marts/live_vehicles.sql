@@ -2,15 +2,18 @@
     its route and the delay it last reported at a stop. Rebuilt on every run (small). -#}
 
 with latest as (
-    select max(ingested_at) as latest_ingested_at
-    from {{ ref('stg_vehicle_positions') }}
+    select max(feed_ts) as as_of
+    from {{ ref('stg_fetch_runs') }}
+    where feed = 'vehicle_positions' and is_ok and coalesce(is_full_snapshot, true)
+        and (status in ('success', 'empty', 'unchanged') or rows_parsed > 0)
 ),
 
 recent as (
     select p.*
     from {{ ref('stg_vehicle_positions') }} as p
     cross join latest as l
-    where p.ingested_at >= l.latest_ingested_at - interval '{{ var("live_window_minutes") }} minutes'
+    where p.position_ts >= l.as_of - interval '{{ var("live_window_minutes") }} minutes'
+        and p.feed_ts <= l.as_of
         and p.in_region
 ),
 
@@ -23,10 +26,6 @@ ranked as (
 
 vehicles as (
     select * from ranked where position_rank = 1
-),
-
-as_of as (
-    select max(feed_ts) as as_of from recent
 ),
 
 trip_events as (
@@ -73,7 +72,7 @@ select
     a.as_of,
     {{ seconds_between('a.as_of', 'v.position_ts') }} as position_age_sec
 from vehicles as v
-cross join as_of as a
+cross join latest as a
 left join {{ ref('dim_routes') }} as r on r.route_key = v.route_key
 left join trip_events as te
     on te.service_date = v.service_date and te.trip_id = v.trip_id and te.event_rank = 1

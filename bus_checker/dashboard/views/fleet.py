@@ -3,7 +3,7 @@ from __future__ import annotations
 import plotly.express as px
 import streamlit as st
 
-from bus_checker.dashboard import filters, queries, ui
+from bus_checker.dashboard import filters, queries, stats, ui
 
 OCCUPANCY_COLUMNS = {
     "occupancy_empty": "Empty",
@@ -48,10 +48,13 @@ def render() -> None:
         ui.fmt_pct(100 * crowded / reports if reports else None),
         help="Share of occupancy reports at standing-only or full.",
     )
-    speed = (in_service["avg_moving_speed_kmh"] * in_service["position_reports"]).sum() / in_service[
-        "position_reports"
-    ].sum()
-    ui.metric(cols[3], "Average moving speed", "—" if speed != speed else f"{speed:.0f} km/h")
+    speed_data = in_service.reindex(columns=["hour", "mode", "moving_samples", "moving_speed_sum_kmh"]).dropna(
+        subset=["moving_samples", "moving_speed_sum_kmh"]
+    )
+    speed = stats.ratio(speed_data["moving_speed_sum_kmh"].sum(), speed_data["moving_samples"].sum())
+    ui.metric(cols[3], "Average moving speed", "-" if speed is None else f"{speed:.0f} km/h")
+    if len(speed_data) < len(in_service):
+        st.caption(f"Moving-speed sample counts available for {len(speed_data)} of {len(in_service)} groups.")
 
     ui.section("Vehicles in service through the day", "Average distinct vehicles per hour across the selected days.")
     days = max(in_service["service_date"].nunique(), 1)
@@ -71,8 +74,13 @@ def render() -> None:
     with left:
         ui.section("Occupancy through the day")
         occupancy = in_service.groupby("hour", as_index=False)[list(OCCUPANCY_COLUMNS)].sum()
+        reported = in_service.groupby("hour")["occupancy_reports"].sum()
+        occupancy["occupancy_unknown"] = reported.reindex(occupancy["hour"]).to_numpy() - occupancy[
+            list(OCCUPANCY_COLUMNS)
+        ].sum(axis=1)
+        labels = OCCUPANCY_COLUMNS | {"occupancy_unknown": "Unknown or unavailable"}
         long = occupancy.melt(id_vars="hour", var_name="level", value_name="samples")
-        long["level"] = long["level"].map(OCCUPANCY_COLUMNS)
+        long["level"] = long["level"].map(labels)
         long["share"] = 100 * long["samples"] / long.groupby("hour")["samples"].transform("sum").where(lambda s: s > 0)
         fig = px.bar(
             long,
@@ -80,16 +88,19 @@ def render() -> None:
             y="share",
             color="level",
             color_discrete_map=ui.OCCUPANCY_COLORS,
-            category_orders={"level": list(OCCUPANCY_COLUMNS.values())},
+            category_orders={"level": list(labels.values())},
             labels={"hour": "Hour", "share": "Occupancy reports (%)", "level": ""},
         )
         fig.update_layout(barmode="stack", yaxis_range=[0, 100])
         ui.plot(fig, key="fleet_occupancy", xaxis="hour")
     with right:
         ui.section("Moving speed through the day")
-        weighted = in_service.assign(w=in_service["avg_moving_speed_kmh"] * in_service["position_reports"])
-        speed_by_hour = weighted.groupby(["hour", "mode"], as_index=False)[["w", "position_reports"]].sum()
-        speed_by_hour["speed"] = speed_by_hour["w"] / speed_by_hour["position_reports"]
+        speed_by_hour = speed_data.groupby(["hour", "mode"], as_index=False)[
+            ["moving_speed_sum_kmh", "moving_samples"]
+        ].sum()
+        speed_by_hour["speed"] = speed_by_hour["moving_speed_sum_kmh"] / speed_by_hour["moving_samples"].where(
+            speed_by_hour["moving_samples"] > 0
+        )
         fig = px.line(
             speed_by_hour,
             x="hour",

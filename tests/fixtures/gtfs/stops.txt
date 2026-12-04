@@ -1,0 +1,7 @@
+stop_id,stop_code,stop_name,stop_lat,stop_lon,location_type,parent_station
+1001-aaaa1111,1001,Queen Street,-36.8485,174.7633,0,
+1002-bbbb2222,1002,Karangahape Road,-36.8580,174.7550,0,
+1003-cccc3333,1003,Ponsonby Road,-36.8600,174.7430,0,
+2001-dddd4444,2001,Botany Town Centre,-36.9300,174.9100,0,
+2002-eeee5555,2002,Panmure,-36.9000,174.8500,0,
+9001-ffff6666,9001,Swanson Station,-36.8700,174.5800,0,

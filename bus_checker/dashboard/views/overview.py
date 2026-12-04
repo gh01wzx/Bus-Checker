@@ -61,8 +61,10 @@ def render() -> None:
     ui.metric(
         cols[3],
         "P90 delay",
-        ui.fmt_minutes(q_now[0.9]),
-        ui.delta_minutes(stats.change(q_now[0.9], q_before[0.9])),
+        stats.delay_estimate_text(q_now[0.9]),
+        ui.delta_minutes(stats.change(q_now[0.9], q_before[0.9]))
+        if isinstance(q_now[0.9], (int, float)) and isinstance(q_before[0.9], (int, float))
+        else None,
         inverse=True,
         help="90% of stop events were no later than this (from one-minute buckets).",
     )
@@ -88,6 +90,8 @@ def render() -> None:
         + (f"Realtime tracking covered {100 * coverage:.0f}% of scheduled trips. " if coverage else "")
         + f"Deltas compare with the previous {selection.days} day(s)."
     )
+
+    ui.collection_caption(selection.start, selection.end)
 
     left, right = st.columns(2)
     with left:

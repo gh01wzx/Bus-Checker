@@ -77,6 +77,15 @@ with DAG(
             execution_timeout=timedelta(minutes=5),
         )
         build >> publish
+    failed = BashOperator(
+        task_id="report_upstream_failure",
+        bash_command="exit 1",
+        trigger_rule="one_failed",
+        retries=0,
+    )
+    [collect, reference, build] >> failed
+    if BACKEND == "duckdb":
+        publish >> failed
 
 
 with DAG(

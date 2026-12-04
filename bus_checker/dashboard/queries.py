@@ -166,7 +166,7 @@ def cancelled_trips(filters: Filters, route_key: str | None = None, limit: int =
         "SELECT c.service_date, c.route_key, r.route_short_name, c.direction_id, c.start_time, "
         "c.trip_headsign, c.first_seen_at, c.trip_id FROM marts.cancelled_trips AS c "
         "LEFT JOIN marts.dim_routes AS r ON r.route_key = c.route_key "
-        f"WHERE {where}{extra} ORDER BY c.service_date DESC, c.start_time LIMIT {int(limit)}",
+        f"WHERE {where}{extra} ORDER BY c.service_date DESC, c.start_time, c.trip_id LIMIT {int(limit)}",
         params,
     )
 
@@ -236,6 +236,10 @@ def route_occupancy(filters: Filters) -> pd.DataFrame:
 # ----------------------------------------------------------------------------- live
 def live_vehicles() -> pd.DataFrame:
     return query("SELECT * FROM marts.live_vehicles")
+
+
+def active_alert_route_count() -> int:
+    return int(query("SELECT count(DISTINCT route_key) AS n FROM marts.alert_routes WHERE is_active").iloc[0]["n"])
 
 
 def service_alerts() -> pd.DataFrame:

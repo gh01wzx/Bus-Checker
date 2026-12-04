@@ -1,14 +1,9 @@
-{{ config(materialized='incremental', unique_key='service_date', incremental_strategy='delete+insert', on_schema_change='fail', indexes=[{'columns': ['service_date']}]) }}
+{{ config(materialized='table', indexes=[{'columns': ['service_date']}]) }}
 
-with
-{% if is_incremental() %}
-changed as ({{ changed_dates(ref('fct_trips')) }}),
-{% endif %}
-
-cancelled as (
+with cancelled as (
     select *
     from {{ ref('fct_trips') }}
-    where is_cancelled {{ in_changed() }}
+    where is_cancelled
 )
 
 select

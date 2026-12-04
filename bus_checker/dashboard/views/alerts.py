@@ -42,6 +42,9 @@ def render() -> None:
     published = alerts[alerts["is_published"]]
     active = published[published["is_active"]]
 
+    if "as_of" in alerts and alerts["as_of"].notna().any():
+        as_of = alerts["as_of"].max()
+        st.caption(f"Alert feed as of {ui.local_time(as_of, '%d %b %H:%M')} ({ui.fmt_age(as_of)}).")
     cols = st.columns(4)
     ui.metric(cols[0], "Active now", ui.fmt_int(len(active)))
     ui.metric(cols[1], "Severe", ui.fmt_int((active["severity"] == "SEVERE").sum()))
@@ -49,8 +52,8 @@ def render() -> None:
     ui.metric(
         cols[3],
         "Routes affected now",
-        ui.fmt_int(active["route_count"].sum()),
-        help="Sum over active alerts; a route under two alerts counts twice.",
+        ui.fmt_int(queries.active_alert_route_count()),
+        help="Each affected route is counted once.",
     )
 
     left, right = st.columns(2)

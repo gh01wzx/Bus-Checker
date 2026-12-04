@@ -15,5 +15,7 @@ select
     first_seen_at,
     last_seen_at,
     last_fetch_id,
+    first_feed_ts,
+    last_feed_ts,
     active_at_last_seen
 from {{ source('raw', 'service_alerts') }}

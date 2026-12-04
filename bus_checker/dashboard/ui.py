@@ -3,12 +3,31 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
+
+
+def collection_caption(start: date, end: date, volume: pd.DataFrame | None = None) -> None:
+    from bus_checker.dashboard import queries, stats
+
+    if volume is None:
+        volume = queries.pipeline("pipeline_daily_volume")
+    coverage = stats.collection_coverage(volume, start, end)
+    label = f"Trip updates feed, all routes · {start:%d %b}–{end:%d %b}"
+    if coverage is None or coverage[2] == 0:
+        st.caption(f"{label} · Collection coverage unknown for these dates.")
+        return
+    slots, expected, days, as_of = coverage
+    pct = f" ({100 * slots / expected:.1f}%)" if expected else ""
+    st.caption(
+        f"{label} · {slots:,}/{expected:,} completed five-minute slots with a successful API fetch{pct} "
+        f"across {days} date(s), as of {local_time(as_of, '%d %b %H:%M')}. Dates without audit coverage are excluded."
+    )
+
 
 PUNCTUALITY_COLORS = {
     "Early": "#6366F1",

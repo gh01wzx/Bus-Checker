@@ -38,4 +38,10 @@ for _ in $(seq 1 90); do
   sleep 5
 done
 [ "${state:-}" = "success" ] || { echo "DAG run did not finish (state: ${state:-unknown})"; exit 1; }
+compose exec -T airflow-scheduler /opt/bus-venv/bin/python - <<'PY'
+from bus_checker.config import Settings
+
+settings = Settings.from_env()
+assert (settings.publish_daily_days, settings.publish_detail_days, settings.gtfs_refresh_hours) == (7, 3, 12)
+PY
 compose exec -T dashboard /opt/bus-venv/bin/python - < tests/stack/check_stack.py

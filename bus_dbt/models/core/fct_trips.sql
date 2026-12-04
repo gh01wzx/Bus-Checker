@@ -19,6 +19,7 @@ reports as (
     select *
     from {{ ref('stg_trip_updates') }}
     where true {{ in_changed() }}
+    {% if is_incremental() %} and service_date >= {{ raw_retained_since() }} {% endif %}
 ),
 
 latest as (

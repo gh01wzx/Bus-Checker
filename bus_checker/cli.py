@@ -123,9 +123,11 @@ def cmd_run_once(args: argparse.Namespace) -> int:
     report: dict[str, Any] = {}
     outcomes = collect(settings, FEEDS)
     report["collect"] = [o.as_dict() for o in outcomes]
+    gtfs_failed = False
     try:
         report["gtfs"] = refresh_gtfs(settings, if_due=True).as_dict()
     except Exception as error:
+        gtfs_failed = True
         logger.error("GTFS refresh failed: %s", error)
         report["gtfs"] = {"status": "failed", "error": str(error)}
     try:
@@ -137,7 +139,7 @@ def cmd_run_once(args: argparse.Namespace) -> int:
     if settings.backend == "duckdb":
         report["snapshot"] = publish_snapshot(settings)
     _print(report)
-    return 1 if any(o.failed for o in outcomes) else 0
+    return 1 if gtfs_failed or any(o.failed for o in outcomes) else 0
 
 
 def cmd_status(args: argparse.Namespace) -> int:

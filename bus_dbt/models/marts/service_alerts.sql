@@ -2,18 +2,24 @@
     in the feed and "active" when one of its active periods covered the last sighting. -#}
 
 with versions as (
-    select * from {{ ref('stg_service_alerts') }}
+    select a.*,
+        greatest(a.last_feed_ts, f.feed_ts) as source_last_seen,
+        coalesce(a.first_feed_ts, f.feed_ts, a.first_seen_at) as source_first_seen
+    from {{ ref('stg_service_alerts') }} as a
+    left join {{ ref('stg_fetch_runs') }} as f on f.fetch_id = a.last_fetch_id
 ),
 
 latest_seen as (
-    select max(last_seen_at) as latest from versions
+    select max(feed_ts) as latest from {{ ref('stg_fetch_runs') }}
+    where feed = 'service_alerts' and is_ok and coalesce(is_full_snapshot, true)
+        and (status in ('success', 'empty', 'unchanged') or rows_parsed > 0)
 ),
 
 ranked as (
     select
         v.*,
-        row_number() over (partition by alert_id order by last_seen_at desc, first_seen_at desc) as version_rank,
-        min(first_seen_at) over (partition by alert_id) as alert_first_seen_at,
+        row_number() over (partition by alert_id order by source_last_seen desc nulls last, source_first_seen desc, alert_version_id) as version_rank,
+        min(source_first_seen) over (partition by alert_id) as alert_first_seen_at,
         count(*) over (partition by alert_id) as version_count
     from versions as v
 ),
@@ -57,10 +63,12 @@ select
     c.period_start,
     c.period_end,
     c.alert_first_seen_at as first_seen_at,
-    c.last_seen_at,
+    coalesce(c.source_last_seen, c.last_seen_at) as last_seen_at,
     cast(c.version_count as integer) as version_count,
-    c.last_seen_at >= l.latest - interval '10 minutes' as is_published,
-    c.last_seen_at >= l.latest - interval '10 minutes' and c.active_at_last_seen as is_active,
+    coalesce(c.source_last_seen between l.latest - interval '10 minutes' and l.latest, false) as is_published,
+    coalesce(c.source_last_seen between l.latest - interval '10 minutes' and l.latest, false)
+        and {{ alert_active_at('c.active_periods', 'l.latest') }} as is_active,
+    l.latest as as_of,
     coalesce(rt.route_count, 0) as route_count,
     rt.route_list,
     coalesce(st.stop_count, 0) as stop_count
@@ -69,4 +77,5 @@ cross join latest_seen as l
 left join routes as rt on rt.alert_version_id = c.alert_version_id
 left join stops as st on st.alert_version_id = c.alert_version_id
 where c.version_rank = 1
-    and c.last_seen_at >= l.latest - interval '{{ var("alert_history_days") }} days'
+    and coalesce(c.source_last_seen, c.last_seen_at) >= coalesce(l.latest, current_timestamp)
+        - interval '{{ var("alert_history_days") }} days'

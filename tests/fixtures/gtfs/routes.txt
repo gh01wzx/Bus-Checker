@@ -1,0 +1,4 @@
+route_id,agency_id,route_short_name,route_long_name,route_type,route_color,route_text_color
+101-202,NZB,101,101,3,,
+70-203,RTH,70,70,3,,
+WEST-201,AM,WEST,WEST,2,7FBF00,FFFFFF

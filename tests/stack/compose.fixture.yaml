@@ -15,6 +15,9 @@ services:
       AT_VEHICLE_POSITIONS_URL: http://fixture:8000/vehiclelocations
       AT_SERVICE_ALERTS_URL: http://fixture:8000/servicealerts
       AT_GTFS_URL: http://fixture:8000/gtfs.zip
+      BUS_PUBLISH_DAILY_DAYS: "7"
+      BUS_PUBLISH_DETAIL_DAYS: "3"
+      BUS_GTFS_REFRESH_HOURS: "12"
     depends_on:
       fixture:
         condition: service_started

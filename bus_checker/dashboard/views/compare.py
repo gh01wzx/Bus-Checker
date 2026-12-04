@@ -56,9 +56,9 @@ def render() -> None:
                 "on_time_pct": r["on_time_pct"],
                 "late_pct": r["late_pct"],
                 "mean_min": r["mean_delay_sec"] / 60 if pd.notna(r["mean_delay_sec"]) else None,
-                "p50_min": (q.get(0.5) or float("nan")) / 60,
-                "p90_min": (q.get(0.9) or float("nan")) / 60,
-                "p95_min": (q.get(0.95) or float("nan")) / 60,
+                "p50_min": stats.delay_estimate_text(q.get(0.5), unit=False),
+                "p90_min": stats.delay_estimate_text(q.get(0.9), unit=False),
+                "p95_min": stats.delay_estimate_text(q.get(0.95), unit=False),
                 "cancelled": r["trips_cancelled"],
             }
         )
@@ -72,9 +72,9 @@ def render() -> None:
             "on_time_pct": st.column_config.ProgressColumn("On time", format="%.1f%%", min_value=0, max_value=100),
             "late_pct": st.column_config.NumberColumn("Late", format="%.1f%%"),
             "mean_min": st.column_config.NumberColumn("Mean (min)", format="%.1f"),
-            "p50_min": st.column_config.NumberColumn("Median (min)", format="%.1f"),
-            "p90_min": st.column_config.NumberColumn("P90 (min)", format="%.1f"),
-            "p95_min": st.column_config.NumberColumn("P95 (min)", format="%.1f"),
+            "p50_min": "Median (min)",
+            "p90_min": "P90 (min)",
+            "p95_min": "P95 (min)",
             "cancelled": st.column_config.NumberColumn("Cancelled trips", format="localized"),
         },
     )
