@@ -400,7 +400,7 @@ def parse_trip_updates(payload: Any, received_at: datetime) -> ParsedFeed:
                 row["trip_schedule_relationship"],
             )
             version = stable_uuid("trip_update_stop_status", key, row["stop_schedule_relationship"])
-            _keep(result, seen, version, {"update_id": version, "legacy_update_id": key, **row}, "update_id")
+            _keep(result, seen, version, {"update_id": version, "legacy_update_id": key, **row})
     result.rows = list(seen.values())
     return result
 
@@ -479,7 +479,7 @@ def parse_vehicle_positions(payload: Any, received_at: datetime) -> ParsedFeed:
             "occupancy_status": enum_name(OCCUPANCY_STATUS, vehicle.get("occupancy_status")),
         }
         key = stable_uuid("vehicle_position", vehicle_id, position_ts, latitude, longitude)
-        _keep(result, seen, key, {"position_id": key, **row}, "position_id")
+        _keep(result, seen, key, {"position_id": key, **row})
     result.rows = list(seen.values())
     return result
 
@@ -579,14 +579,14 @@ def parse_service_alerts(payload: Any, received_at: datetime) -> ParsedFeed:
             "informed_entity_count": len(entities_rows),
             "active_at_last_seen": active_now,
         }
-        if _keep(result, seen, version, row, "alert_version_id"):
+        if _keep(result, seen, version, row):
             children[version] = entities_rows
     result.rows = list(seen.values())
     result.children = [child for rows in children.values() for child in rows]
     return result
 
 
-def _keep(result: ParsedFeed, seen: dict[str, dict[str, Any]], key: str, row: dict[str, Any], _: str) -> bool:
+def _keep(result: ParsedFeed, seen: dict[str, dict[str, Any]], key: str, row: dict[str, Any]) -> bool:
     """De-duplicate within one payload. Returns True when the row is new."""
     existing = seen.get(key)
     if existing is None:

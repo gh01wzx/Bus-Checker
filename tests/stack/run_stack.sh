@@ -22,6 +22,18 @@ cleanup() {
 trap cleanup EXIT
 
 compose up -d --build --wait --wait-timeout 420
+compose exec -T airflow-apiserver python - <<'PY'
+import json
+from urllib.request import Request, urlopen
+
+request = Request(
+    "http://127.0.0.1:8080/auth/token",
+    data=json.dumps({"username": "admin", "password": "admin"}).encode(),
+    headers={"Content-Type": "application/json"},
+)
+with urlopen(request, timeout=15) as response:
+    assert json.load(response)["access_token"]
+PY
 run_id="stack_$(date +%s)"
 for _ in $(seq 1 30); do
   if compose exec -T airflow-scheduler airflow dags trigger bus_realtime --run-id "$run_id" >/dev/null 2>&1; then

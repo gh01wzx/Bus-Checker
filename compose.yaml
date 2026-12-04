@@ -71,6 +71,7 @@ services:
         condition: service_healthy
     environment:
       <<: [*airflow-env, *warehouse-writer]
+      LOCAL_AIRFLOW_ADMIN_PASSWORD: ${LOCAL_AIRFLOW_ADMIN_PASSWORD:-admin}
     entrypoint: ["/bin/bash", "-c"]
     command:
       - |
@@ -78,8 +79,20 @@ services:
         airflow db migrate
         airflow pools set bus_warehouse 1 "Serialises warehouse writers"
         /opt/bus-venv/bin/python -m bus_checker init
+        umask 077
+        python - <<'PY'
+        import json
+        import os
+        from pathlib import Path
+
+        path = Path(os.environ["AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_PASSWORDS_FILE"])
+        pending = path.with_suffix(".tmp")
+        pending.write_text(json.dumps({"admin": os.environ["LOCAL_AIRFLOW_ADMIN_PASSWORD"]}), encoding="utf-8")
+        pending.replace(path)
+        PY
     volumes:
       - warehouse:/opt/bus-data/warehouse
+      - airflow-state:/opt/airflow/state
 
   airflow-apiserver:
     <<: *image
@@ -87,6 +100,7 @@ services:
     depends_on:
       airflow-init:
         condition: service_completed_successfully
+        restart: true
     environment:
       <<: *airflow-env
     ports:
